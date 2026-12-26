@@ -1,335 +1,164 @@
-/**
- * Sevalla Webhook Tools
- *
- * Tools for managing Sevalla webhooks and event deliveries.
- */
-
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+/** Webhooks and their deliveries. */
 import { z } from "zod";
-import { getSevallaClient } from "../sevalla/client-factory.js";
-import { getCompanyId } from "../sevalla/auth.js";
+import type { ToolDefinition } from "./define.js";
 import {
-  formatAuthError,
-  formatError,
-  formatSuccess,
-  buildParams,
-  sevallaOutputSchema,
-} from "./utils.js";
+  bool,
+  done,
+  num,
+  obj,
+  orNull,
+  page,
+  paging,
+  str,
+  uuid,
+  webhookId as id,
+} from "./schemas.js";
 
-export function registerWebhookTools(server: McpServer): void {
-  // sevalla.webhooks.list
-  server.registerTool(
-    "sevalla.webhooks.list",
-    {
-      title: "List Webhooks",
-      description: "List all webhooks for a company.",
-      inputSchema: z.object({
-        company: z
-          .uuid()
-          .optional()
-          .describe("Company UUID (defaults to SEVALLA_COMPANY_ID env var)"),
-        limit: z
-          .number()
-          .min(1)
-          .max(100)
-          .optional()
-          .describe("Maximum number of results (1-100)"),
-        offset: z
-          .number()
-          .min(0)
-          .optional()
-          .describe("Number of results to skip"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: {
-        readOnlyHint: true,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
+const webhook = obj({
+  id: str,
+  endpoint: str,
+  description: str,
+  is_enabled: bool,
+  allowed_events: z.array(z.string()).nullish(),
+  secret: str,
+  old_secret: str,
+  old_secret_expired_at: str,
+  created_at: str,
+});
+
+const delivery = obj({
+  id: str,
+  event_id: str,
+  event_type: str,
+  status: str,
+  response_status: num,
+  response_time_ms: num,
+  payload: str,
+  response: str,
+  sent_at: str,
+});
+
+const events = z
+  .array(
+    z.enum([
+      "APP_CREATE",
+      "APP_UPDATE",
+      "APP_DELETE",
+      "APP_DEPLOY",
+      "DATABASE_CREATE",
+      "DATABASE_UPDATE",
+      "DATABASE_DELETE",
+      "STATIC_SITE_CREATE",
+      "STATIC_SITE_UPDATE",
+      "STATIC_SITE_DELETE",
+      "STATIC_SITE_DEPLOY",
+    ])
+  )
+  .min(1)
+  .describe("Events to send.");
+const endpoint = z.url().describe("URL that receives the events.");
+const description = z.string().max(255).describe("Note about the webhook.");
+const secretNote = "The result includes the signing secret.";
+
+export const webhookTools: ToolDefinition[] = [
+  {
+    name: "sevalla.webhooks.list",
+    title: "List webhooks",
+    description: `List webhooks. ${secretNote}`,
+    kind: "read",
+    route: "GET /webhooks",
+    query: paging,
+    output: page(webhook),
+  },
+  {
+    name: "sevalla.webhooks.get",
+    title: "Get webhook",
+    description: `Get one webhook. ${secretNote}`,
+    kind: "read",
+    route: "GET /webhooks/{id}",
+    path: { id },
+    output: webhook,
+  },
+  {
+    name: "sevalla.webhooks.create",
+    title: "Create webhook",
+    description: `Send company events to a URL (at most 10 webhooks). ${secretNote}`,
+    kind: "create",
+    route: "POST /webhooks",
+    body: {
+      allowed_events: events,
+      endpoint,
+      description: description.optional(),
     },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const companyId = args.company ?? getCompanyId();
-      if (!companyId) {
-        return formatAuthError(
-          "No company ID provided. Pass 'company' or set SEVALLA_COMPANY_ID."
-        );
-      }
-      const params = buildParams({
-        company: companyId,
-        limit: args.limit?.toString(),
-        offset: args.offset?.toString(),
-      });
-
-      const result = await clientResult.client.request<unknown>({
-        path: "/webhooks",
-        method: "GET",
-        params: params,
-      });
-
-      if (!result.success) return formatError(result.error, "webhook");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.webhooks.get
-  server.registerTool(
-    "sevalla.webhooks.get",
-    {
-      title: "Get Webhook",
-      description: "Get details of a specific webhook.",
-      inputSchema: z.object({
-        id: z.uuid().describe("Webhook UUID"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: {
-        readOnlyHint: true,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
+    output: webhook,
+  },
+  {
+    name: "sevalla.webhooks.update",
+    title: "Update webhook",
+    description: "Overwrite a webhook's events, URL or description.",
+    kind: "replace",
+    route: "PATCH /webhooks/{id}",
+    path: { id },
+    body: {
+      allowed_events: events.optional(),
+      endpoint: endpoint.optional(),
+      description: orNull(description),
     },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/webhooks/${args.id}`,
-        method: "GET",
-      });
-
-      if (!result.success) return formatError(result.error, "webhook");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.webhooks.create
-  server.registerTool(
-    "sevalla.webhooks.create",
-    {
-      title: "Create Webhook",
-      description: "Create a new webhook.",
-      inputSchema: z.object({
-        company: z
-          .uuid()
-          .optional()
-          .describe("Company UUID (defaults to SEVALLA_COMPANY_ID env var)"),
-        url: z.string().describe("Webhook endpoint URL"),
-        events: z
-          .array(z.string())
-          .describe("Array of event types to subscribe to"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: { openWorldHint: true },
+    output: webhook,
+  },
+  {
+    name: "sevalla.webhooks.delete",
+    title: "Delete webhook",
+    description: "Delete a webhook. Events are no longer sent.",
+    kind: "delete",
+    route: "DELETE /webhooks/{id}",
+    path: { id },
+    output: done,
+  },
+  {
+    name: "sevalla.webhooks.toggle",
+    title: "Toggle webhook",
+    description: "Enable or disable a webhook.",
+    kind: "action",
+    route: "POST /webhooks/{id}/toggle",
+    path: { id },
+    output: webhook,
+  },
+  {
+    name: "sevalla.webhooks.roll-secret",
+    title: "Roll webhook secret",
+    description:
+      "Replace the signing secret and return the new one. The old one stops at once unless expire_in_hours is set.",
+    kind: "action",
+    route: "POST /webhooks/{id}/roll-secret",
+    path: { id },
+    body: {
+      expire_in_hours: z
+        .int()
+        .min(0)
+        .max(24)
+        .optional()
+        .describe("Hours the old secret stays valid. Default 0."),
     },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const companyId = args.company ?? getCompanyId();
-      if (!companyId) {
-        return formatAuthError(
-          "No company ID provided. Pass 'company' or set SEVALLA_COMPANY_ID."
-        );
-      }
-      const body = buildParams({
-        company: companyId,
-        url: args.url,
-        events: args.events,
-      });
-
-      const result = await clientResult.client.request<unknown>({
-        path: "/webhooks",
-        method: "POST",
-        body,
-      });
-
-      if (!result.success) return formatError(result.error, "webhook");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.webhooks.update
-  server.registerTool(
-    "sevalla.webhooks.update",
-    {
-      title: "Update Webhook",
-      description: "Update an existing webhook's configuration.",
-      inputSchema: z.object({
-        id: z.uuid().describe("Webhook UUID"),
-        url: z.string().optional().describe("New webhook endpoint URL"),
-        events: z
-          .array(z.string())
-          .optional()
-          .describe("New array of event types to subscribe to"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: { openWorldHint: true },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const body = buildParams({
-        url: args.url,
-        events: args.events,
-      });
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/webhooks/${args.id}`,
-        method: "PATCH",
-        body,
-      });
-
-      if (!result.success) return formatError(result.error, "webhook");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.webhooks.delete
-  server.registerTool(
-    "sevalla.webhooks.delete",
-    {
-      title: "Delete Webhook",
-      description:
-        "Permanently delete a webhook. This action cannot be undone.",
-      inputSchema: z.object({
-        id: z.uuid().describe("Webhook UUID"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: {
-        destructiveHint: true,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/webhooks/${args.id}`,
-        method: "DELETE",
-      });
-
-      if (!result.success) return formatError(result.error, "webhook");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.webhooks.toggle
-  server.registerTool(
-    "sevalla.webhooks.toggle",
-    {
-      title: "Toggle Webhook",
-      description: "Toggle a webhook's enabled/disabled state.",
-      inputSchema: z.object({
-        id: z.uuid().describe("Webhook UUID"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: { openWorldHint: true },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/webhooks/${args.id}/toggle`,
-        method: "POST",
-      });
-
-      if (!result.success) return formatError(result.error, "webhook");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.webhooks.roll-secret
-  server.registerTool(
-    "sevalla.webhooks.roll-secret",
-    {
-      title: "Roll Webhook Secret",
-      description: "Roll (regenerate) the signing secret for a webhook.",
-      inputSchema: z.object({
-        id: z.uuid().describe("Webhook UUID"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: { openWorldHint: true },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/webhooks/${args.id}/roll-secret`,
-        method: "POST",
-      });
-
-      if (!result.success) return formatError(result.error, "webhook");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.webhooks.event-deliveries.list
-  server.registerTool(
-    "sevalla.webhooks.event-deliveries.list",
-    {
-      title: "List Webhook Event Deliveries",
-      description: "List event deliveries for a specific webhook.",
-      inputSchema: z.object({
-        id: z.uuid().describe("Webhook UUID"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: {
-        readOnlyHint: true,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/webhooks/${args.id}/event-deliveries`,
-        method: "GET",
-      });
-
-      if (!result.success)
-        return formatError(result.error, "webhook event delivery");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.webhooks.event-deliveries.get
-  server.registerTool(
-    "sevalla.webhooks.event-deliveries.get",
-    {
-      title: "Get Webhook Event Delivery",
-      description: "Get details of a specific webhook event delivery.",
-      inputSchema: z.object({
-        id: z.uuid().describe("Webhook UUID"),
-        delivery_id: z.uuid().describe("Event delivery UUID"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: {
-        readOnlyHint: true,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/webhooks/${args.id}/event-deliveries/${args.delivery_id}`,
-        method: "GET",
-      });
-
-      if (!result.success)
-        return formatError(result.error, "webhook event delivery");
-      return formatSuccess(result.data);
-    }
-  );
-}
+    output: webhook,
+  },
+  {
+    name: "sevalla.webhooks.event-deliveries.list",
+    title: "List webhook deliveries",
+    description: "List attempts to deliver events, to debug a webhook.",
+    kind: "read",
+    route: "GET /webhooks/{id}/deliveries",
+    path: { id },
+    query: paging,
+    output: page(delivery),
+  },
+  {
+    name: "sevalla.webhooks.event-deliveries.get",
+    title: "Get webhook delivery",
+    description: "Get one delivery with payload and response.",
+    kind: "read",
+    route: "GET /webhooks/{id}/deliveries/{delivery_id}",
+    path: { id, delivery_id: uuid("Delivery") },
+    output: delivery,
+  },
+];

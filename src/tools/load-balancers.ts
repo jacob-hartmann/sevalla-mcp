@@ -1,343 +1,372 @@
-/**
- * Sevalla Load Balancer Tools
- *
- * Tools for managing Sevalla load balancers and their destinations.
- */
-
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+/** Load balancers: destinations, health and domains. */
 import { z } from "zod";
-import { getSevallaClient } from "../sevalla/client-factory.js";
-import { getCompanyId } from "../sevalla/auth.js";
+import type { ToolDefinition } from "./define.js";
 import {
-  formatAuthError,
-  formatError,
-  formatSuccess,
-  buildParams,
-  sevallaOutputSchema,
-} from "./utils.js";
+  bool,
+  dataList,
+  domain,
+  domainId as domain_id,
+  done,
+  loadBalancerId as id,
+  num,
+  obj,
+  page,
+  paging,
+  str,
+  uuid,
+} from "./schemas.js";
 
-export function registerLoadBalancerTools(server: McpServer): void {
-  // sevalla.load-balancers.list
-  server.registerTool(
-    "sevalla.load-balancers.list",
-    {
-      title: "List Load Balancers",
-      description: "List all load balancers for a company.",
-      inputSchema: z.object({
-        company: z
-          .uuid()
-          .optional()
-          .describe("Company UUID (defaults to SEVALLA_COMPANY_ID env var)"),
-        limit: z
-          .number()
-          .min(1)
-          .max(100)
-          .optional()
-          .describe("Maximum number of results (1-100)"),
-        offset: z
-          .number()
-          .min(0)
-          .optional()
-          .describe("Number of results to skip"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: {
-        readOnlyHint: true,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
+const balancer = obj({
+  id: str,
+  display_name: str,
+  name: str,
+  type: str,
+  project_id: str,
+  failover: obj({ enabled: bool }).nullish(),
+  created_at: str,
+});
+
+const destination = obj({
+  id: str,
+  service_id: str,
+  service_type: str,
+  is_enabled: bool,
+  is_backup: bool,
+  weight: num,
+  url: str,
+});
+
+const destination_id = uuid("Destination");
+const displayName = z.string().min(3).max(64).describe("Name.");
+const type = z
+  .enum(["DEFAULT", "GEO"])
+  .describe("GEO routes by visitor location.");
+
+const destinationSettings = {
+  weight: z
+    .int()
+    .min(0)
+    .max(100)
+    .optional()
+    .describe("Share of traffic, 0-100."),
+  url: z.url().optional().describe("Address, for external destinations."),
+  latitude: z
+    .number()
+    .min(-90)
+    .max(90)
+    .optional()
+    .describe("Latitude, for GEO."),
+  longitude: z
+    .number()
+    .min(-180)
+    .max(180)
+    .optional()
+    .describe("Longitude, for GEO."),
+  is_backup: z
+    .boolean()
+    .optional()
+    .describe("Only used when others are unhealthy."),
+};
+
+const failover = z
+  .object({
+    enabled: z.boolean().describe("Apply the rules."),
+    rules: z
+      .array(
+        z.object({
+          id: z
+            .string()
+            .min(1)
+            .max(64)
+            .optional()
+            .describe("Rule ID. Send it back to keep it."),
+          mode: z
+            .enum(["OBSERVE", "ENFORCE"])
+            .describe("OBSERVE records without changing traffic."),
+          metric: z
+            .enum(["STATUS_SHARE", "SLOW_SHARE"])
+            .describe("What is measured."),
+          match: z
+            .array(z.string().regex(/^(?:[1-5]xx|unreachable|[1-5]\d\d)$/))
+            .min(1)
+            .max(20)
+            .nullable()
+            .optional()
+            .describe(
+              'For STATUS_SHARE: codes, classes like "5xx", or "unreachable".'
+            ),
+          slower_than_ms: z
+            .literal([250, 500, 1000, 2000, 3000, 5000, 10_000, 30_000])
+            .nullable()
+            .optional()
+            .describe("For SLOW_SHARE: latency threshold."),
+          above_pct: z
+            .number()
+            .min(1)
+            .max(100)
+            .describe("Trips at this percentage of requests."),
+          window_s: z
+            .literal([60, 300, 900, 3600])
+            .describe("Window in seconds."),
+        })
+      )
+      .max(10)
+      .describe("Health rules. Replaces the list."),
+  })
+  .describe("Failover settings. Replaces the stored object.");
+
+export const loadBalancerTools: ToolDefinition[] = [
+  {
+    name: "sevalla.load-balancers.list",
+    title: "List load balancers",
+    description: "List load balancers.",
+    kind: "read",
+    route: "GET /load-balancers",
+    query: paging,
+    output: page(balancer),
+  },
+  {
+    name: "sevalla.load-balancers.get",
+    title: "Get load balancer",
+    description: "Get one load balancer with its failover rules.",
+    kind: "read",
+    route: "GET /load-balancers/{id}",
+    path: { id },
+    output: balancer,
+  },
+  {
+    name: "sevalla.load-balancers.create",
+    title: "Create load balancer",
+    description:
+      "Create a load balancer. Its requests are billed. Add destinations next.",
+    kind: "create",
+    route: "POST /load-balancers",
+    body: {
+      display_name: displayName,
+      type: type.optional(),
+      project_id: uuid("Project").optional(),
     },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const companyId = args.company ?? getCompanyId();
-      if (!companyId) {
-        return formatAuthError(
-          "No company ID provided. Pass 'company' or set SEVALLA_COMPANY_ID."
-        );
-      }
-      const params = buildParams({
-        company: companyId,
-        limit: args.limit?.toString(),
-        offset: args.offset?.toString(),
-      });
-
-      const result = await clientResult.client.request<unknown>({
-        path: "/load-balancers",
-        method: "GET",
-        params: params,
-      });
-
-      if (!result.success) return formatError(result.error, "load balancer");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.load-balancers.get
-  server.registerTool(
-    "sevalla.load-balancers.get",
-    {
-      title: "Get Load Balancer",
-      description: "Get details of a specific load balancer.",
-      inputSchema: z.object({
-        id: z.uuid().describe("Load balancer UUID"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: {
-        readOnlyHint: true,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
+    output: balancer,
+  },
+  {
+    name: "sevalla.load-balancers.update",
+    title: "Update load balancer",
+    description:
+      "Change name, type, project or failover rules. Affects live traffic.",
+    kind: "replace",
+    route: "PATCH /load-balancers/{id}",
+    path: { id },
+    body: {
+      display_name: displayName.optional(),
+      type: type.optional(),
+      project_id: uuid("Project")
+        .nullable()
+        .optional()
+        .describe("Project, or null for none."),
+      failover: failover.optional(),
     },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/load-balancers/${args.id}`,
-        method: "GET",
-      });
-
-      if (!result.success) return formatError(result.error, "load balancer");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.load-balancers.create
-  server.registerTool(
-    "sevalla.load-balancers.create",
-    {
-      title: "Create Load Balancer",
-      description: "Create a new load balancer.",
-      inputSchema: z.object({
-        company: z
-          .uuid()
-          .optional()
-          .describe("Company UUID (defaults to SEVALLA_COMPANY_ID env var)"),
-        display_name: z.string().describe("Display name for the load balancer"),
-        location: z
-          .string()
-          .optional()
-          .describe("Data center location identifier"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: { openWorldHint: true },
+    output: balancer,
+  },
+  {
+    name: "sevalla.load-balancers.delete",
+    title: "Delete load balancer",
+    description:
+      "Permanently delete a load balancer. Its domains stop working.",
+    kind: "delete",
+    route: "DELETE /load-balancers/{id}",
+    path: { id },
+    output: done,
+  },
+  {
+    name: "sevalla.load-balancers.health",
+    title: "Get destination health",
+    description: "Get the current health of each destination.",
+    kind: "read",
+    route: "GET /load-balancers/{id}/health",
+    path: { id },
+    output: dataList(
+      obj({ destination_id: str, status: str, since: str, reason: str })
+    ),
+  },
+  {
+    name: "sevalla.load-balancers.health-events",
+    title: "List health events",
+    description:
+      "List past health changes of destinations, to explain failovers.",
+    kind: "read",
+    route: "GET /load-balancers/{id}/health-events",
+    path: { id },
+    query: { ...paging, destination_id: destination_id.optional() },
+    output: page(
+      obj({ id: str, type: str, reason: str, rule: str, occurred_at: str })
+    ),
+  },
+  {
+    name: "sevalla.load-balancers.destinations.list",
+    title: "List destinations",
+    description: "List the services a load balancer sends traffic to.",
+    kind: "read",
+    route: "GET /load-balancers/{id}/destinations",
+    path: { id },
+    query: paging,
+    output: page(destination),
+  },
+  {
+    name: "sevalla.load-balancers.destinations.get",
+    title: "Get destination",
+    description: "Get one destination.",
+    kind: "read",
+    route: "GET /load-balancers/{id}/destinations/{destination_id}",
+    path: { id, destination_id },
+    output: destination,
+  },
+  {
+    name: "sevalla.load-balancers.destinations.add",
+    title: "Add destination",
+    description: "Send a share of traffic to a service or external URL.",
+    kind: "create",
+    route: "POST /load-balancers/{id}/destinations",
+    path: { id },
+    body: {
+      service_type: z
+        .enum([
+          "APP",
+          "STATIC_SITE",
+          "OBJECT_STORAGE",
+          "EXTERNAL",
+          "LOAD_BALANCER",
+        ])
+        .describe("Kind of destination."),
+      service_id: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Service ID, unless EXTERNAL."),
+      ...destinationSettings,
     },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const companyId = args.company ?? getCompanyId();
-      if (!companyId) {
-        return formatAuthError(
-          "No company ID provided. Pass 'company' or set SEVALLA_COMPANY_ID."
-        );
-      }
-      const body = buildParams({
-        company: companyId,
-        display_name: args.display_name,
-        location: args.location,
-      });
-
-      const result = await clientResult.client.request<unknown>({
-        path: "/load-balancers",
-        method: "POST",
-        body,
-      });
-
-      if (!result.success) return formatError(result.error, "load balancer");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.load-balancers.update
-  server.registerTool(
-    "sevalla.load-balancers.update",
-    {
-      title: "Update Load Balancer",
-      description: "Update an existing load balancer's configuration.",
-      inputSchema: z.object({
-        id: z.uuid().describe("Load balancer UUID"),
-        display_name: z
-          .string()
-          .optional()
-          .describe("New display name for the load balancer"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: { openWorldHint: true },
+    output: destination,
+  },
+  {
+    name: "sevalla.load-balancers.destinations.update",
+    title: "Update destination",
+    description:
+      "Change weight, URL, location or backup role. Affects live traffic.",
+    kind: "replace",
+    route: "PATCH /load-balancers/{id}/destinations/{destination_id}",
+    path: { id, destination_id },
+    body: destinationSettings,
+    output: destination,
+  },
+  {
+    name: "sevalla.load-balancers.destinations.remove",
+    title: "Remove destination",
+    description: "Stop sending traffic to a destination.",
+    kind: "delete",
+    route: "DELETE /load-balancers/{id}/destinations/{destination_id}",
+    path: { id, destination_id },
+    output: done,
+  },
+  {
+    name: "sevalla.load-balancers.destinations.toggle",
+    title: "Toggle destination",
+    description: "Enable or disable a destination. Affects live traffic.",
+    kind: "action",
+    route: "POST /load-balancers/{id}/destinations/{destination_id}/toggle",
+    path: { id, destination_id },
+    output: done,
+  },
+  {
+    name: "sevalla.load-balancers.domains.list",
+    title: "List load balancer domains",
+    description:
+      "List a load balancer's domains with verification status and DNS records.",
+    kind: "read",
+    route: "GET /load-balancers/{id}/domains",
+    path: { id },
+    query: paging,
+    output: page(domain),
+  },
+  {
+    name: "sevalla.load-balancers.domains.get",
+    title: "Get load balancer domain",
+    description:
+      "Get one domain, including the DNS records to create and any errors.",
+    kind: "read",
+    route: "GET /load-balancers/{id}/domains/{domain_id}",
+    path: { id, domain_id },
+    output: domain,
+  },
+  {
+    name: "sevalla.load-balancers.domains.add",
+    title: "Add load balancer domain",
+    description:
+      "Add a custom domain. Create the returned DNS records, then call sevalla.load-balancers.domains.refresh-status.",
+    kind: "create",
+    route: "POST /load-balancers/{id}/domains",
+    path: { id },
+    body: {
+      domain_name: z.string().min(1).describe("Domain to add."),
+      is_wildcard: z
+        .boolean()
+        .optional()
+        .describe("Also serve all subdomains."),
+      custom_ssl_cert: z
+        .string()
+        .optional()
+        .describe("PEM certificate, to use your own."),
+      custom_ssl_key: z
+        .string()
+        .optional()
+        .describe("PEM private key. Secret."),
     },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const body = buildParams({
-        display_name: args.display_name,
-      });
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/load-balancers/${args.id}`,
-        method: "PATCH",
-        body,
-      });
-
-      if (!result.success) return formatError(result.error, "load balancer");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.load-balancers.delete
-  server.registerTool(
-    "sevalla.load-balancers.delete",
-    {
-      title: "Delete Load Balancer",
-      description:
-        "Permanently delete a load balancer. This action cannot be undone.",
-      inputSchema: z.object({
-        id: z.uuid().describe("Load balancer UUID"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: {
-        destructiveHint: true,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/load-balancers/${args.id}`,
-        method: "DELETE",
-      });
-
-      if (!result.success) return formatError(result.error, "load balancer");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.load-balancers.destinations.list
-  server.registerTool(
-    "sevalla.load-balancers.destinations.list",
-    {
-      title: "List Load Balancer Destinations",
-      description: "List all destinations for a load balancer.",
-      inputSchema: z.object({
-        id: z.uuid().describe("Load balancer UUID"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: {
-        readOnlyHint: true,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/load-balancers/${args.id}/destinations`,
-        method: "GET",
-      });
-
-      if (!result.success)
-        return formatError(result.error, "load balancer destination");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.load-balancers.destinations.add
-  server.registerTool(
-    "sevalla.load-balancers.destinations.add",
-    {
-      title: "Add Load Balancer Destination",
-      description: "Add a destination to a load balancer.",
-      inputSchema: z.object({
-        id: z.uuid().describe("Load balancer UUID"),
-        target_id: z.uuid().describe("Target UUID to add as a destination"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: { openWorldHint: true },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const body = buildParams({
-        target_id: args.target_id,
-      });
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/load-balancers/${args.id}/destinations`,
-        method: "POST",
-        body,
-      });
-
-      if (!result.success)
-        return formatError(result.error, "load balancer destination");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.load-balancers.destinations.remove
-  server.registerTool(
-    "sevalla.load-balancers.destinations.remove",
-    {
-      title: "Remove Load Balancer Destination",
-      description: "Remove a destination from a load balancer.",
-      inputSchema: z.object({
-        id: z.uuid().describe("Load balancer UUID"),
-        dest_id: z.uuid().describe("Destination UUID to remove"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: {
-        destructiveHint: true,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/load-balancers/${args.id}/destinations/${args.dest_id}`,
-        method: "DELETE",
-      });
-
-      if (!result.success)
-        return formatError(result.error, "load balancer destination");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.load-balancers.destinations.toggle
-  server.registerTool(
-    "sevalla.load-balancers.destinations.toggle",
-    {
-      title: "Toggle Load Balancer Destination",
-      description: "Toggle a destination on or off for a load balancer.",
-      inputSchema: z.object({
-        id: z.uuid().describe("Load balancer UUID"),
-        dest_id: z.uuid().describe("Destination UUID to toggle"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: { openWorldHint: true },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/load-balancers/${args.id}/destinations/${args.dest_id}/toggle`,
-        method: "POST",
-      });
-
-      if (!result.success)
-        return formatError(result.error, "load balancer destination");
-      return formatSuccess(result.data);
-    }
-  );
-}
+    output: domain,
+  },
+  {
+    name: "sevalla.load-balancers.domains.update",
+    title: "Rename balancer system domain",
+    description:
+      "Change the Sevalla-provided domain. The old address stops working.",
+    kind: "replace",
+    route: "PATCH /load-balancers/{id}/domains/{domain_id}",
+    path: { id, domain_id },
+    body: { name: z.string().min(1).describe("New subdomain.") },
+    output: domain,
+  },
+  {
+    name: "sevalla.load-balancers.domains.delete",
+    title: "Delete load balancer domain",
+    description: "Remove a domain from a load balancer.",
+    kind: "delete",
+    route: "DELETE /load-balancers/{id}/domains/{domain_id}",
+    path: { id, domain_id },
+    output: done,
+  },
+  {
+    name: "sevalla.load-balancers.domains.refresh-status",
+    title: "Check balancer domain status",
+    description:
+      "Re-check DNS and certificate status of a domain. Asynchronous.",
+    kind: "ensure",
+    route: "POST /load-balancers/{id}/domains/{domain_id}/refresh-status",
+    path: { id, domain_id },
+    output: done,
+  },
+  {
+    name: "sevalla.load-balancers.domains.set-primary",
+    title: "Set primary balancer domain",
+    description: "Make a verified domain the primary one.",
+    kind: "replace",
+    route: "POST /load-balancers/{id}/domains/{domain_id}/set-primary",
+    path: { id, domain_id },
+    output: done,
+  },
+  {
+    name: "sevalla.load-balancers.domains.toggle",
+    title: "Toggle balancer system domain",
+    description: "Enable or disable the Sevalla-provided domain.",
+    kind: "action",
+    route: "POST /load-balancers/{id}/domains/{domain_id}/toggle",
+    path: { id, domain_id },
+    output: done,
+  },
+];

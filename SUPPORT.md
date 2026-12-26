@@ -21,7 +21,7 @@ Before opening an issue, please:
 
 1. **Read the documentation** - Check the [README](./README.md) and inline code comments
 2. **Check existing issues** - Your question may already be answered
-3. **Search the Sevalla API docs** - Many issues relate to Sevalla itself: <https://api-docs.sevalla.com/v2/>
+3. **Search the Sevalla API specification** - Many issues relate to Sevalla itself: <https://api.sevalla.com/v3/openapi.json>
 4. **Check the MCP documentation** - For protocol-level questions: <https://modelcontextprotocol.io/>
 
 ## Opening Issues

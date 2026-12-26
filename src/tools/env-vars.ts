@@ -1,140 +1,198 @@
-/**
- * Sevalla Environment Variable Tools
- *
- * Tools for managing application environment variables.
- */
-
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+/** Environment variables: per application, per static site, and company-wide. */
 import { z } from "zod";
-import { getSevallaClient } from "../sevalla/client-factory.js";
+import type { ToolDefinition } from "./define.js";
 import {
-  formatAuthError,
-  formatError,
-  formatSuccess,
-  sevallaOutputSchema,
-} from "./utils.js";
+  applicationId,
+  bool,
+  done,
+  obj,
+  page,
+  paging,
+  siteId,
+  str,
+  uuid,
+} from "./schemas.js";
 
-export function registerEnvVarTools(server: McpServer): void {
-  // sevalla.applications.env-vars.list
-  server.registerTool(
-    "sevalla.applications.env-vars.list",
-    {
-      title: "List Environment Variables",
-      description: "List all environment variables for an application.",
-      inputSchema: z.object({
-        app_id: z.uuid().describe("Application UUID"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: {
-        readOnlyHint: true,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
+const envVar = obj({
+  id: str,
+  key: str,
+  value: str,
+  is_runtime: bool,
+  is_buildtime: bool,
+  is_secret: bool,
+  is_production: bool,
+  is_preview: bool,
+  branch: str,
+});
+
+const env_var_id = uuid("Environment variable");
+
+const key = z
+  .string()
+  .min(1)
+  .max(255)
+  .regex(/^[-._:a-zA-Z0-9]+$/)
+  .describe("Variable name.");
+const value = z.string().max(32_768).describe("Variable value.");
+
+const flags = {
+  is_runtime: z
+    .boolean()
+    .optional()
+    .describe("Available to running processes. Default true."),
+  is_buildtime: z
+    .boolean()
+    .optional()
+    .describe("Available during builds. Default true."),
+  is_secret: z
+    .boolean()
+    .optional()
+    .describe("Hide the value from later reads. Default false."),
+};
+
+const siteScope = {
+  is_production: z.boolean().optional().describe("Use in production builds."),
+  is_preview: z.boolean().optional().describe("Use in preview builds."),
+};
+
+const readNote =
+  "Values are returned, so treat the result as sensitive. Secret values read as null.";
+const applyNote = "Deploy to apply it.";
+
+export const envVarTools: ToolDefinition[] = [
+  {
+    name: "sevalla.applications.env-vars.list",
+    title: "List environment variables",
+    description: `List an application's environment variables. ${readNote}`,
+    kind: "read",
+    route: "GET /applications/{id}/env-vars",
+    path: { id: applicationId },
+    query: paging,
+    output: page(envVar),
+  },
+  {
+    name: "sevalla.applications.env-vars.create",
+    title: "Create environment variable",
+    description: `Add an environment variable to an application. ${applyNote}`,
+    kind: "create",
+    route: "POST /applications/{id}/env-vars",
+    path: { id: applicationId },
+    body: { key, value, ...flags },
+    output: envVar,
+  },
+  {
+    name: "sevalla.applications.env-vars.update",
+    title: "Update environment variable",
+    description: `Overwrite fields of an application's environment variable. ${applyNote}`,
+    kind: "replace",
+    route: "PUT /applications/{id}/env-vars/{env_var_id}",
+    path: { id: applicationId, env_var_id },
+    body: { key: key.optional(), value: value.optional(), ...flags },
+    output: envVar,
+  },
+  {
+    name: "sevalla.applications.env-vars.delete",
+    title: "Delete environment variable",
+    description:
+      "Delete an application's environment variable. The value cannot be recovered.",
+    kind: "delete",
+    route: "DELETE /applications/{id}/env-vars/{env_var_id}",
+    path: { id: applicationId, env_var_id },
+    output: done,
+  },
+  {
+    name: "sevalla.static-sites.env-vars.list",
+    title: "List static site variables",
+    description: `List a static site's build environment variables. ${readNote}`,
+    kind: "read",
+    route: "GET /static-sites/{id}/env-vars",
+    path: { id: siteId },
+    query: paging,
+    output: page(envVar),
+  },
+  {
+    name: "sevalla.static-sites.env-vars.create",
+    title: "Create static site variable",
+    description: `Add a build environment variable to a static site. ${applyNote}`,
+    kind: "create",
+    route: "POST /static-sites/{id}/env-vars",
+    path: { id: siteId },
+    body: {
+      key,
+      value,
+      ...siteScope,
+      branch: z
+        .string()
+        .optional()
+        .describe("Only use it for this preview branch."),
     },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/applications/${args.app_id}/environment-variables`,
-        method: "GET",
-      });
-
-      if (!result.success)
-        return formatError(result.error, "environment variable");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.applications.env-vars.create
-  server.registerTool(
-    "sevalla.applications.env-vars.create",
-    {
-      title: "Create Environment Variable",
-      description: "Create a new environment variable for an application.",
-      inputSchema: z.object({
-        app_id: z.uuid().describe("Application UUID"),
-        key: z.string().describe("Environment variable key"),
-        value: z.string().describe("Environment variable value"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: { openWorldHint: true },
+    output: envVar,
+  },
+  {
+    name: "sevalla.static-sites.env-vars.update",
+    title: "Update static site variable",
+    description: `Overwrite fields of a static site's environment variable. ${applyNote}`,
+    kind: "replace",
+    route: "PUT /static-sites/{id}/env-vars/{env_var_id}",
+    path: { id: siteId, env_var_id },
+    body: {
+      key: key.optional(),
+      value: value.optional(),
+      ...siteScope,
+      branch: z
+        .string()
+        .nullable()
+        .optional()
+        .describe("Preview branch, or null for all."),
     },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/applications/${args.app_id}/environment-variables`,
-        method: "POST",
-        body: { key: args.key, value: args.value },
-      });
-
-      if (!result.success)
-        return formatError(result.error, "environment variable");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.applications.env-vars.update
-  server.registerTool(
-    "sevalla.applications.env-vars.update",
-    {
-      title: "Update Environment Variable",
-      description: "Update an existing environment variable.",
-      inputSchema: z.object({
-        app_id: z.uuid().describe("Application UUID"),
-        env_var_id: z.uuid().describe("Environment variable UUID"),
-        value: z.string().describe("New environment variable value"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: { openWorldHint: true },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/applications/${args.app_id}/environment-variables/${args.env_var_id}`,
-        method: "PATCH",
-        body: { value: args.value },
-      });
-
-      if (!result.success)
-        return formatError(result.error, "environment variable");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.applications.env-vars.delete
-  server.registerTool(
-    "sevalla.applications.env-vars.delete",
-    {
-      title: "Delete Environment Variable",
-      description: "Delete an environment variable from an application.",
-      inputSchema: z.object({
-        app_id: z.uuid().describe("Application UUID"),
-        env_var_id: z.uuid().describe("Environment variable UUID"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: {
-        destructiveHint: true,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/applications/${args.app_id}/environment-variables/${args.env_var_id}`,
-        method: "DELETE",
-      });
-
-      if (!result.success)
-        return formatError(result.error, "environment variable");
-      return formatSuccess(result.data);
-    }
-  );
-}
+    output: envVar,
+  },
+  {
+    name: "sevalla.static-sites.env-vars.delete",
+    title: "Delete static site variable",
+    description:
+      "Delete a static site's environment variable. The value cannot be recovered.",
+    kind: "delete",
+    route: "DELETE /static-sites/{id}/env-vars/{env_var_id}",
+    path: { id: siteId, env_var_id },
+    output: done,
+  },
+  {
+    name: "sevalla.global-env-vars.list",
+    title: "List global variables",
+    description: `List company-wide environment variables shared by applications. ${readNote}`,
+    kind: "read",
+    route: "GET /applications/global-env-vars",
+    query: paging,
+    output: page(envVar),
+  },
+  {
+    name: "sevalla.global-env-vars.create",
+    title: "Create global variable",
+    description: `Add an environment variable shared by all applications. ${applyNote}`,
+    kind: "create",
+    route: "POST /applications/global-env-vars",
+    body: { key, value, ...flags },
+    output: envVar,
+  },
+  {
+    name: "sevalla.global-env-vars.update",
+    title: "Update global variable",
+    description: `Overwrite fields of a shared variable. It affects every application. ${applyNote}`,
+    kind: "replace",
+    route: "PUT /applications/global-env-vars/{id}",
+    path: { id: env_var_id },
+    body: { key: key.optional(), value: value.optional(), ...flags },
+    output: envVar,
+  },
+  {
+    name: "sevalla.global-env-vars.delete",
+    title: "Delete global variable",
+    description:
+      "Delete a shared variable from every application. The value cannot be recovered.",
+    kind: "delete",
+    route: "DELETE /applications/global-env-vars/{id}",
+    path: { id: env_var_id },
+    output: done,
+  },
+];

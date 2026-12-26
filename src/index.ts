@@ -1,95 +1,49 @@
 #!/usr/bin/env node
 /**
- * Sevalla MCP Server
+ * Sevalla MCP server, for the Sevalla v3 API.
  *
- * A Model Context Protocol (MCP) server for the Sevalla cloud hosting platform.
- *
- * This server provides tools, resources, and prompts for interacting
- * with the Sevalla API v2 via MCP-compatible clients.
- *
- * Supports two transport modes:
- * - stdio (default): JSON-RPC over stdin/stdout
- * - http: HTTP transport with StreamableHTTP
- *
- * Set MCP_TRANSPORT=http to use HTTP mode.
- *
- * All logging goes to stderr to avoid corrupting JSON-RPC over stdout.
- *
- * @see https://modelcontextprotocol.io/
- * @see https://api-docs.sevalla.com/v2/
+ * stdio by default; set MCP_TRANSPORT=http for Streamable HTTP.
+ * All logging goes to stderr so stdout carries only protocol messages.
  */
-
-import { createRequire } from "node:module";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-
-import { registerTools } from "./tools/index.js";
-import { registerResources } from "./resources/index.js";
-import { registerPrompts } from "./prompts/index.js";
-
-const SERVER_NAME = "sevalla-mcp";
-
-const require = createRequire(import.meta.url);
-const packageJson = require("../package.json") as { version: string };
-const SERVER_VERSION = packageJson.version;
-
-async function startStdioServer(server: McpServer): Promise<void> {
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  console.error(`[${SERVER_NAME}] Server running on stdio transport`);
-}
-
-function createServer(): McpServer {
-  const server = new McpServer(
-    { name: SERVER_NAME, version: SERVER_VERSION },
-    {
-      instructions:
-        "Sevalla MCP server for cloud hosting management. " +
-        "Start with sevalla.validate to verify connectivity. " +
-        "Use sevalla.applications.list to discover applications. " +
-        "Use sevalla.databases.list to discover databases. " +
-        "Use sevalla.deployments.start to deploy applications.",
-    }
-  );
-
-  registerTools(server);
-  registerResources(server);
-  registerPrompts(server);
-
-  return server;
-}
-
-async function startHttpServerMode(): Promise<void> {
-  const { getHttpServerConfig, startHttpServer } =
-    await import("./server/index.js");
-
-  const config = getHttpServerConfig();
-  await startHttpServer(createServer, config);
-}
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import {
+  createServerFactory,
+  SERVER_NAME,
+  SERVER_VERSION,
+} from "./create-server.js";
 
 async function main(): Promise<void> {
   const transport = process.env["MCP_TRANSPORT"] ?? "stdio";
-  console.error(
-    `[${SERVER_NAME}] Starting server v${SERVER_VERSION} (${transport} transport)...`
-  );
+  const factory = createServerFactory();
+  console.error(`[${SERVER_NAME}] Starting v${SERVER_VERSION} (${transport})`);
 
+  let close: () => Promise<void>;
   if (transport === "http") {
-    await startHttpServerMode();
+    const { getHttpServerConfig } = await import("./server/config.js");
+    const { startHttpServer } = await import("./server/http-server.js");
+    ({ close } = await startHttpServer(factory, getHttpServerConfig()));
   } else {
-    const server = createServer();
-
-    process.on("SIGTERM", () => {
-      void server.close();
+    const handle = serveStdio(factory, {
+      onerror: (error) => {
+        console.error(`[${SERVER_NAME}] ${error.message}`);
+      },
     });
-    process.on("SIGINT", () => {
-      void server.close();
-    });
-
-    await startStdioServer(server);
+    close = () => handle.close();
   }
+
+  const shutdown = (): void => {
+    // Do not wait forever for open connections.
+    setTimeout(() => process.exit(0), 5000).unref();
+    void close();
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
 }
 
 main().catch((error: unknown) => {
-  console.error(`[${SERVER_NAME}] Fatal error:`, error);
+  console.error(
+    `[${SERVER_NAME}] Fatal:`,
+    error instanceof Error ? error.message : error
+  );
   process.exit(1);
 });

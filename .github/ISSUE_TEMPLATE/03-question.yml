@@ -10,7 +10,7 @@ body:
         - [README](https://github.com/jacob-hartmann/sevalla-mcp/blob/main/README.md) - Setup, configuration, and features
         - [SUPPORT](https://github.com/jacob-hartmann/sevalla-mcp/blob/main/SUPPORT.md) - Support policy and self-help resources
         - [Existing Issues](https://github.com/jacob-hartmann/sevalla-mcp/issues?q=is%3Aissue) - Your question may have been answered
-        - [Sevalla API Docs](https://api-docs.sevalla.com/v2/) - For Sevalla-specific questions
+        - [Sevalla API specification](https://api.sevalla.com/v3/openapi.json) - For Sevalla-specific questions
         - [MCP Docs](https://modelcontextprotocol.io/) - For protocol-level questions
 
   - type: checkboxes

@@ -1,186 +1,160 @@
-/**
- * Sevalla Deployment Tools
- *
- * Tools for managing application deployments.
- */
-
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+/** Application deployments, their logs and metrics, and generated Dockerfiles. */
 import { z } from "zod";
-import { getSevallaClient } from "../sevalla/client-factory.js";
+import type { ToolDefinition } from "./define.js";
 import {
-  formatAuthError,
-  formatError,
-  formatSuccess,
-  buildParams,
-  sevallaOutputSchema,
-} from "./utils.js";
+  applicationId as id,
+  buildMetrics,
+  deploymentId as deployment_id,
+  done,
+  logEntries,
+  logQuery,
+  num,
+  obj,
+  page,
+  paging,
+  str,
+  uuid,
+} from "./schemas.js";
 
-export function registerDeploymentTools(server: McpServer): void {
-  // sevalla.deployments.list
-  server.registerTool(
-    "sevalla.deployments.list",
-    {
-      title: "List Deployments",
-      description: "List all deployments for an application.",
-      inputSchema: z.object({
-        app_id: z.uuid().describe("Application UUID"),
-        limit: z
-          .number()
-          .min(1)
-          .max(100)
-          .optional()
-          .describe("Maximum number of results (1-100)"),
-        offset: z
-          .number()
-          .min(0)
-          .optional()
-          .describe("Number of results to skip"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: {
-        readOnlyHint: true,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
+const deployment = obj({
+  id: str,
+  app_id: str,
+  status: str,
+  type: str,
+  branch: str,
+  commit_sha: str,
+  commit_message: str,
+  docker_image_url: str,
+  started_at: str,
+  finished_at: str,
+  created_at: str,
+});
+
+const dockerfile = obj({
+  id: str,
+  version: num,
+  source: str,
+  dockerfile: str,
+  dockerignore: str,
+  language: str,
+  created_at: str,
+});
+
+export const deploymentTools: ToolDefinition[] = [
+  {
+    name: "sevalla.deployments.list",
+    title: "List deployments",
+    description:
+      "List an application's deployments, newest first, with status and commit.",
+    kind: "read",
+    route: "GET /applications/{id}/deployments",
+    path: { id },
+    query: paging,
+    output: page(deployment),
+  },
+  {
+    name: "sevalla.deployments.get",
+    title: "Get deployment",
+    description:
+      "Get one deployment. Poll it to follow a deployment to success or failure.",
+    kind: "read",
+    route: "GET /applications/{id}/deployments/{deployment_id}",
+    path: { id, deployment_id },
+    output: deployment,
+  },
+  {
+    name: "sevalla.deployments.start",
+    title: "Start deployment",
+    description:
+      "Deploy an application, replacing the running version. Build time is billed. Returns at once: poll sevalla.deployments.get.",
+    kind: "action",
+    route: "POST /applications/{id}/deployments",
+    path: { id },
+    body: {
+      branch: z
+        .string()
+        .optional()
+        .describe("Branch to deploy. Default: the default branch."),
+      commit_sha: z
+        .string()
+        .regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/)
+        .optional()
+        .describe("Full commit SHA to deploy."),
+      docker_image: z
+        .string()
+        .max(512)
+        .optional()
+        .describe("Image to deploy, for image apps."),
+      is_restart: z
+        .boolean()
+        .optional()
+        .describe("Restart the processes without building. Default false."),
+      skip_build_cache: z
+        .boolean()
+        .optional()
+        .describe("Build from scratch. Default false."),
     },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const params = buildParams({
-        limit: args.limit?.toString(),
-        offset: args.offset?.toString(),
-      });
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/applications/${args.app_id}/deployments`,
-        method: "GET",
-        params: params,
-      });
-
-      if (!result.success) return formatError(result.error, "deployment");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.deployments.get
-  server.registerTool(
-    "sevalla.deployments.get",
-    {
-      title: "Get Deployment",
-      description: "Get details of a specific deployment.",
-      inputSchema: z.object({
-        app_id: z.uuid().describe("Application UUID"),
-        id: z.uuid().describe("Deployment UUID"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: {
-        readOnlyHint: true,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/applications/${args.app_id}/deployments/${args.id}`,
-        method: "GET",
-      });
-
-      if (!result.success) return formatError(result.error, "deployment");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.deployments.start
-  server.registerTool(
-    "sevalla.deployments.start",
-    {
-      title: "Start Deployment",
-      description: "Trigger a new deployment for an application.",
-      inputSchema: z.object({
-        app_id: z.uuid().describe("Application UUID"),
-        branch: z.string().optional().describe("Git branch to deploy"),
-        tag: z.string().optional().describe("Git tag to deploy"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: {
-        openWorldHint: true,
-      },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const body = buildParams({
-        branch: args.branch,
-        tag: args.tag,
-      });
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/applications/${args.app_id}/deployments`,
-        method: "POST",
-        body,
-      });
-
-      if (!result.success) return formatError(result.error, "deployment");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.deployments.cancel
-  server.registerTool(
-    "sevalla.deployments.cancel",
-    {
-      title: "Cancel Deployment",
-      description: "Cancel an in-progress deployment.",
-      inputSchema: z.object({
-        app_id: z.uuid().describe("Application UUID"),
-        id: z.uuid().describe("Deployment UUID"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: { openWorldHint: true },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/applications/${args.app_id}/deployments/${args.id}/cancel`,
-        method: "POST",
-      });
-
-      if (!result.success) return formatError(result.error, "deployment");
-      return formatSuccess(result.data);
-    }
-  );
-
-  // sevalla.deployments.rollback
-  server.registerTool(
-    "sevalla.deployments.rollback",
-    {
-      title: "Rollback Deployment",
-      description: "Rollback to a specific deployment.",
-      inputSchema: z.object({
-        app_id: z.uuid().describe("Application UUID"),
-        deployment_id: z.uuid().describe("Deployment UUID to rollback to"),
-      }),
-      outputSchema: sevallaOutputSchema,
-      annotations: { openWorldHint: true },
-    },
-    async (args, extra) => {
-      const clientResult = getSevallaClient(extra);
-      if (!clientResult.success) return formatAuthError(clientResult.error);
-
-      const result = await clientResult.client.request<unknown>({
-        path: `/applications/${args.app_id}/deployments/${args.deployment_id}/rollback`,
-        method: "POST",
-      });
-
-      if (!result.success) return formatError(result.error, "deployment");
-      return formatSuccess(result.data);
-    }
-  );
-}
+    output: deployment,
+  },
+  {
+    name: "sevalla.deployments.cancel",
+    title: "Cancel deployment",
+    description: "Cancel a deployment that is still running.",
+    kind: "replace",
+    route: "POST /applications/{id}/deployments/{deployment_id}/cancel",
+    path: { id, deployment_id },
+    output: done,
+  },
+  {
+    name: "sevalla.deployments.rollback",
+    title: "Roll back deployment",
+    description:
+      "Redeploy the latest successful deployment of a different commit, replacing the running version. Fails if there is none.",
+    kind: "action",
+    route: "POST /applications/{id}/deployments/rollback",
+    path: { id },
+    output: deployment,
+  },
+  {
+    name: "sevalla.applications.logs.deployment",
+    title: "Get deployment logs",
+    description:
+      "Get build and rollout log lines of one deployment. Use it when one fails.",
+    kind: "read",
+    route: "GET /applications/{id}/deployments/{deployment_id}/logs",
+    path: { id, deployment_id },
+    query: logQuery,
+    output: logEntries,
+  },
+  {
+    name: "sevalla.deployments.build-metrics",
+    title: "Get build metrics",
+    description:
+      "Get CPU, memory and network use of a build, and whether it ran out of memory.",
+    kind: "read",
+    route: "GET /applications/{id}/deployments/{deployment_id}/metrics",
+    path: { id, deployment_id },
+    output: buildMetrics,
+  },
+  {
+    name: "sevalla.applications.dockerfiles.list",
+    title: "List generated Dockerfiles",
+    description:
+      "List the Dockerfiles Sevalla generated or used for an application's builds.",
+    kind: "read",
+    route: "GET /applications/{id}/dockerfiles",
+    path: { id },
+    query: paging,
+    output: page(dockerfile),
+  },
+  {
+    name: "sevalla.applications.dockerfiles.get",
+    title: "Get generated Dockerfile",
+    description:
+      "Get one Dockerfile version with the facts detected from the repository.",
+    kind: "read",
+    route: "GET /applications/{id}/dockerfiles/{dockerfile_id}",
+    path: { id, dockerfile_id: uuid("Dockerfile") },
+    output: dockerfile,
+  },
+];
