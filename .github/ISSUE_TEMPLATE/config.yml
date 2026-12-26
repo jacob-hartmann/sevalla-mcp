@@ -7,7 +7,7 @@ contact_links:
     url: https://github.com/jacob-hartmann/sevalla-mcp/blob/main/SUPPORT.md
     about: Read our support guidelines before opening an issue. Check the README, existing issues, Sevalla API docs, and MCP documentation first.
   - name: 📖 Sevalla API Documentation
-    url: https://api-docs.sevalla.com/v2/
+    url: https://api.sevalla.com/v3/openapi.json
     about: Official Sevalla API documentation for understanding Sevalla-specific behavior.
   - name: 🔌 MCP Protocol Documentation
     url: https://modelcontextprotocol.io/

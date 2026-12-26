@@ -94,264 +94,491 @@ In Cursor settings, add an MCP server:
 
 ### Environment Variables
 
-| Variable               | Required | Default                      | Description                                          |
-| ---------------------- | -------- | ---------------------------- | ---------------------------------------------------- |
-| `SEVALLA_API_KEY`      | Yes      | -                            | Your Sevalla API key                                 |
-| `SEVALLA_COMPANY_ID`   | No       | -                            | Default company ID for list operations               |
-| `SEVALLA_API_BASE_URL` | No       | `https://api.sevalla.com/v3` | API base URL (override to use v2 or custom endpoint) |
-| `MCP_TRANSPORT`        | No       | `stdio`                      | Transport mode: `stdio` or `http`                    |
-| `MCP_SERVER_HOST`      | No       | `127.0.0.1`                  | Host to bind the HTTP server to                      |
-| `MCP_SERVER_PORT`      | No       | `3000`                       | Port for the HTTP server                             |
+| Variable               | Required | Default                      | Description                                                         |
+| ---------------------- | -------- | ---------------------------- | ------------------------------------------------------------------- |
+| `SEVALLA_API_KEY`      | Yes      | -                            | Your Sevalla API key                                                |
+| `SEVALLA_TOOLSETS`     | No       | all groups                   | Comma-separated tool groups to load. An unknown name stops startup. |
+| `SEVALLA_READ_ONLY`    | No       | `false`                      | Set to `true` to offer only tools that change nothing               |
+| `SEVALLA_API_BASE_URL` | No       | `https://api.sevalla.com/v3` | API base URL                                                        |
+| `MCP_TRANSPORT`        | No       | `stdio`                      | Transport mode: `stdio` or `http`                                   |
+| `MCP_SERVER_HOST`      | No       | `127.0.0.1`                  | Host to bind the HTTP server to                                     |
+| `MCP_SERVER_PORT`      | No       | `3000`                       | Port for the HTTP server                                            |
+
+### Choosing tool groups
+
+With every group on, the tool list is large (261 tools, about 395 KB), which uses a lot of a model's context. Load only what you need:
+
+```text
+SEVALLA_TOOLSETS=account,applications,deployments,env-vars,logs-metrics
+```
+
+That selection is 75 tools, about 128 KB. Groups are `account`, `applications`, `deployments`, `processes`, `env-vars`, `domains`, `networking`, `logs-metrics`, `databases`, `database-backups`, `static-sites`, `pipelines`, `load-balancers`, `object-storage`, `projects`, `docker-registries`, `webhooks`, `api-keys`, `usage`, `resources`.
+
+### HTTP mode
+
+HTTP mode serves stateless Streamable HTTP at `/mcp`. The endpoint has no authentication of its own: anyone who can reach it acts with your API key. Keep it on the default loopback address, or put your own authentication in front of it. Browser requests are accepted only from pages on this machine. The server prints a warning when bound to any other address.
 
 ## Features
 
-- **118 tools** covering the Sevalla API v3
-- **8 resources** for browsing applications, databases, static sites, pipelines, and users
-- **3 prompts** for guided deployment, database creation, and API key setup workflows
-- **Two transport modes**: stdio (default) and HTTP with StreamableHTTP
-- **Security hardened**: helmet, rate limiting, CORS, cache control (HTTP mode)
-- **Session management**: LRU-based session cache with idle timeout (HTTP mode)
+- 261 tools, one per operation of the Sevalla v3 API
+- MCP 2026-07-28, with 2025-era clients still supported
+- Structured results with output schemas, and tool annotations
+- Resources with ID completion, and guided prompts
+- stdio (default) and Streamable HTTP transports
 
-### Tools
+Three API operations have no tool: the interactive process terminal (a WebSocket; use `sevalla.processes.exec`) and the two device-code sign-in endpoints (the server uses an API key).
 
-#### Validate
+Some tools create billed services, delete data, rotate credentials or run commands in production containers. Review calls before approving them.
 
-| Tool               | Description                                         | Read-only |
-| ------------------ | --------------------------------------------------- | --------- |
-| `sevalla.validate` | Validate the Sevalla API key and check connectivity | Yes       |
+## Tools
 
-#### Applications
+<details>
+<summary><code>account</code> (3 tools)</summary>
 
-| Tool                            | Description                                   | Read-only |
-| ------------------------------- | --------------------------------------------- | --------- |
-| `sevalla.applications.list`     | List all applications for a company           | Yes       |
-| `sevalla.applications.get`      | Get details of a specific application         | Yes       |
-| `sevalla.applications.create`   | Create a new application                      | No        |
-| `sevalla.applications.update`   | Update an application's configuration (PATCH) | No        |
-| `sevalla.applications.delete`   | Permanently delete an application             | No        |
-| `sevalla.applications.activate` | Reactivate a suspended application            | No        |
-| `sevalla.applications.suspend`  | Suspend a running application                 | No        |
-| `sevalla.applications.clone`    | Clone an existing application                 | No        |
+| Tool                    | What it does       | Read-only |
+| ----------------------- | ------------------ | --------- |
+| `sevalla.validate`      | Validate API key   | Yes       |
+| `sevalla.company.users` | List company users | Yes       |
+| `sevalla.git.providers` | List Git providers | Yes       |
 
-#### Deployments
+</details>
 
-| Tool                           | Description                                 | Read-only |
-| ------------------------------ | ------------------------------------------- | --------- |
-| `sevalla.deployments.list`     | List all deployments for an application     | Yes       |
-| `sevalla.deployments.get`      | Get details of a specific deployment        | Yes       |
-| `sevalla.deployments.start`    | Trigger a new deployment for an application | No        |
-| `sevalla.deployments.cancel`   | Cancel an in-progress deployment            | No        |
-| `sevalla.deployments.rollback` | Rollback to a specific deployment           | No        |
+<details>
+<summary><code>applications</code> (18 tools)</summary>
 
-#### Processes
+| Tool                                              | What it does               | Read-only |
+| ------------------------------------------------- | -------------------------- | --------- |
+| `sevalla.applications.list`                       | List applications          | Yes       |
+| `sevalla.applications.get`                        | Get application            | Yes       |
+| `sevalla.applications.create`                     | Create application         | No        |
+| `sevalla.applications.update`                     | Update application         | No        |
+| `sevalla.applications.delete`                     | Delete application         | No        |
+| `sevalla.applications.activate`                   | Activate application       | No        |
+| `sevalla.applications.suspend`                    | Suspend application        | No        |
+| `sevalla.applications.clone`                      | Clone application          | No        |
+| `sevalla.applications.maintenance-mode.get`       | Get maintenance mode       | Yes       |
+| `sevalla.applications.maintenance-mode.update`    | Set maintenance mode       | No        |
+| `sevalla.applications.deployment-hook.get`        | Get deployment hook        | Yes       |
+| `sevalla.applications.deployment-hook.enable`     | Enable deployment hook     | No        |
+| `sevalla.applications.deployment-hook.regenerate` | Regenerate deployment hook | No        |
+| `sevalla.applications.deployment-hook.disable`    | Disable deployment hook    | No        |
+| `sevalla.applications.repository.get`             | Get application repository | Yes       |
+| `sevalla.applications.repository.tree`            | List repository files      | Yes       |
+| `sevalla.applications.repository.read-file`       | Read repository file       | Yes       |
+| `sevalla.applications.repository.search`          | Search repository code     | Yes       |
 
-| Tool                             | Description                            | Read-only |
-| -------------------------------- | -------------------------------------- | --------- |
-| `sevalla.processes.list`         | List all processes for an application  | Yes       |
-| `sevalla.processes.get`          | Get details of a specific process      | Yes       |
-| `sevalla.processes.create`       | Create a new application process       | No        |
-| `sevalla.processes.update`       | Update a process configuration (PATCH) | No        |
-| `sevalla.processes.delete`       | Delete a non-web process               | No        |
-| `sevalla.processes.trigger-cron` | Manually trigger a cron job            | No        |
+</details>
 
-#### Application Domains
+<details>
+<summary><code>deployments</code> (9 tools)</summary>
 
-| Tool                                          | Description                           | Read-only |
-| --------------------------------------------- | ------------------------------------- | --------- |
-| `sevalla.applications.domains.list`           | List all domains for an application   | Yes       |
-| `sevalla.applications.domains.add`            | Add a custom domain to an application | No        |
-| `sevalla.applications.domains.delete`         | Remove a custom domain                | No        |
-| `sevalla.applications.domains.set-primary`    | Set a domain as primary               | No        |
-| `sevalla.applications.domains.refresh-status` | Re-check domain verification          | No        |
+| Tool                                    | What it does               | Read-only |
+| --------------------------------------- | -------------------------- | --------- |
+| `sevalla.deployments.list`              | List deployments           | Yes       |
+| `sevalla.deployments.get`               | Get deployment             | Yes       |
+| `sevalla.deployments.start`             | Start deployment           | No        |
+| `sevalla.deployments.cancel`            | Cancel deployment          | No        |
+| `sevalla.deployments.rollback`          | Roll back deployment       | No        |
+| `sevalla.applications.logs.deployment`  | Get deployment logs        | Yes       |
+| `sevalla.deployments.build-metrics`     | Get build metrics          | Yes       |
+| `sevalla.applications.dockerfiles.list` | List generated Dockerfiles | Yes       |
+| `sevalla.applications.dockerfiles.get`  | Get generated Dockerfile   | Yes       |
 
-#### Application Environment Variables
+</details>
 
-| Tool                                   | Description                            | Read-only |
-| -------------------------------------- | -------------------------------------- | --------- |
-| `sevalla.applications.env-vars.list`   | List all environment variables         | Yes       |
-| `sevalla.applications.env-vars.create` | Create a new environment variable      | No        |
-| `sevalla.applications.env-vars.update` | Update an environment variable (PATCH) | No        |
-| `sevalla.applications.env-vars.delete` | Delete an environment variable         | No        |
+<details>
+<summary><code>processes</code> (10 tools)</summary>
 
-#### Application Logs
+| Tool                             | What it does             | Read-only |
+| -------------------------------- | ------------------------ | --------- |
+| `sevalla.processes.list`         | List processes           | Yes       |
+| `sevalla.processes.get`          | Get process              | Yes       |
+| `sevalla.processes.create`       | Create process           | No        |
+| `sevalla.processes.update`       | Update process           | No        |
+| `sevalla.processes.delete`       | Delete process           | No        |
+| `sevalla.processes.trigger-cron` | Run cron job now         | No        |
+| `sevalla.processes.runs`         | List cron runs           | Yes       |
+| `sevalla.processes.exec`         | Run command in container | No        |
+| `sevalla.processes.disk.set`     | Attach or resize disk    | No        |
+| `sevalla.processes.disk.delete`  | Detach disk              | No        |
 
-| Tool                                   | Description               | Read-only |
-| -------------------------------------- | ------------------------- | --------- |
-| `sevalla.applications.logs.access`     | Get HTTP access logs      | Yes       |
-| `sevalla.applications.logs.runtime`    | Get runtime/stdout logs   | Yes       |
-| `sevalla.applications.logs.deployment` | Get build/deployment logs | Yes       |
+</details>
 
-#### Networking
+<details>
+<summary><code>env-vars</code> (12 tools)</summary>
 
-| Tool                                            | Description                                                     | Read-only |
-| ----------------------------------------------- | --------------------------------------------------------------- | --------- |
-| `sevalla.networking.purge-cache`                | Purge the edge cache for an application                         | No        |
-| `sevalla.networking.create-internal-connection` | Create an internal connection between applications or databases | No        |
-| `sevalla.networking.toggle-cdn`                 | Enable or disable CDN for an application                        | No        |
+| Tool                                   | What it does                | Read-only |
+| -------------------------------------- | --------------------------- | --------- |
+| `sevalla.applications.env-vars.list`   | List environment variables  | Yes       |
+| `sevalla.applications.env-vars.create` | Create environment variable | No        |
+| `sevalla.applications.env-vars.update` | Update environment variable | No        |
+| `sevalla.applications.env-vars.delete` | Delete environment variable | No        |
+| `sevalla.static-sites.env-vars.list`   | List static site variables  | Yes       |
+| `sevalla.static-sites.env-vars.create` | Create static site variable | No        |
+| `sevalla.static-sites.env-vars.update` | Update static site variable | No        |
+| `sevalla.static-sites.env-vars.delete` | Delete static site variable | No        |
+| `sevalla.global-env-vars.list`         | List global variables       | Yes       |
+| `sevalla.global-env-vars.create`       | Create global variable      | No        |
+| `sevalla.global-env-vars.update`       | Update global variable      | No        |
+| `sevalla.global-env-vars.delete`       | Delete global variable      | No        |
 
-#### Databases
+</details>
 
-| Tool                                | Description                               | Read-only |
-| ----------------------------------- | ----------------------------------------- | --------- |
-| `sevalla.databases.list`            | List all databases for a company          | Yes       |
-| `sevalla.databases.get`             | Get details of a specific database        | Yes       |
-| `sevalla.databases.create`          | Create a new database                     | No        |
-| `sevalla.databases.update`          | Update a database's configuration (PATCH) | No        |
-| `sevalla.databases.delete`          | Permanently delete a database             | No        |
-| `sevalla.databases.activate`        | Reactivate a suspended database           | No        |
-| `sevalla.databases.suspend`         | Suspend a running database                | No        |
-| `sevalla.databases.reset-password`  | Reset the database password               | No        |
-| `sevalla.databases.backups.list`    | List all backups for a database           | Yes       |
-| `sevalla.databases.backups.create`  | Create a manual backup                    | No        |
-| `sevalla.databases.backups.restore` | Restore from a backup                     | No        |
+<details>
+<summary><code>domains</code> (16 tools)</summary>
 
-#### Static Sites
+| Tool                                          | What it does                | Read-only |
+| --------------------------------------------- | --------------------------- | --------- |
+| `sevalla.applications.domains.list`           | List application domains    | Yes       |
+| `sevalla.applications.domains.get`            | Get application domain      | Yes       |
+| `sevalla.applications.domains.add`            | Add application domain      | No        |
+| `sevalla.applications.domains.update`         | Rename system domain        | No        |
+| `sevalla.applications.domains.delete`         | Delete application domain   | No        |
+| `sevalla.applications.domains.refresh-status` | Check domain status         | No        |
+| `sevalla.applications.domains.set-primary`    | Set primary domain          | No        |
+| `sevalla.applications.domains.toggle`         | Toggle system domain        | No        |
+| `sevalla.static-sites.domains.list`           | List static site domains    | Yes       |
+| `sevalla.static-sites.domains.get`            | Get static site domain      | Yes       |
+| `sevalla.static-sites.domains.add`            | Add static site domain      | No        |
+| `sevalla.static-sites.domains.update`         | Rename static system domain | No        |
+| `sevalla.static-sites.domains.delete`         | Delete static site domain   | No        |
+| `sevalla.static-sites.domains.refresh-status` | Check static domain status  | No        |
+| `sevalla.static-sites.domains.set-primary`    | Set primary static domain   | No        |
+| `sevalla.static-sites.domains.toggle`         | Toggle static system domain | No        |
 
-| Tool                                  | Description                                      | Read-only |
-| ------------------------------------- | ------------------------------------------------ | --------- |
-| `sevalla.static-sites.list`           | List all static sites for a company              | Yes       |
-| `sevalla.static-sites.get`            | Get details of a specific static site            | Yes       |
-| `sevalla.static-sites.create`         | Create a new static site                         | No        |
-| `sevalla.static-sites.update`         | Update a static site's configuration (PATCH)     | No        |
-| `sevalla.static-sites.delete`         | Permanently delete a static site                 | No        |
-| `sevalla.static-sites.deploy`         | Trigger a new deployment for a static site       | No        |
-| `sevalla.static-sites.get-deployment` | Get details of a specific static site deployment | Yes       |
-| `sevalla.static-sites.purge-cache`    | Purge the edge cache for a static site           | No        |
+</details>
 
-#### Pipelines
+<details>
+<summary><code>networking</code> (20 tools)</summary>
 
-| Tool                                | Description                        | Read-only |
-| ----------------------------------- | ---------------------------------- | --------- |
-| `sevalla.pipelines.list`            | List all deployment pipelines      | Yes       |
-| `sevalla.pipelines.get`             | Get details of a specific pipeline | Yes       |
-| `sevalla.pipelines.create`          | Create a new pipeline              | No        |
-| `sevalla.pipelines.update`          | Update a pipeline (PATCH)          | No        |
-| `sevalla.pipelines.delete`          | Delete a pipeline                  | No        |
-| `sevalla.pipelines.promote`         | Promote builds between stages      | No        |
-| `sevalla.pipelines.stages.create`   | Create a new pipeline stage        | No        |
-| `sevalla.pipelines.stages.delete`   | Delete a pipeline stage            | No        |
-| `sevalla.pipelines.enable-preview`  | Enable preview environments        | No        |
-| `sevalla.pipelines.disable-preview` | Disable preview environments       | No        |
+| Tool                                               | What it does                  | Read-only |
+| -------------------------------------------------- | ----------------------------- | --------- |
+| `sevalla.networking.toggle-cdn`                    | Toggle CDN                    | No        |
+| `sevalla.networking.toggle-edge-cache`             | Toggle edge cache             | No        |
+| `sevalla.networking.purge-cache`                   | Purge application cache       | No        |
+| `sevalla.networking.egress-ips`                    | Get egress IPs                | Yes       |
+| `sevalla.applications.ip-restriction.get`          | Get application IP rules      | Yes       |
+| `sevalla.applications.ip-restriction.update`       | Set application IP rules      | No        |
+| `sevalla.databases.ip-restriction.get`             | Get database IP rules         | Yes       |
+| `sevalla.databases.ip-restriction.update`          | Set database IP rules         | No        |
+| `sevalla.networking.tcp-proxies.list`              | List TCP proxies              | Yes       |
+| `sevalla.networking.tcp-proxies.create`            | Create TCP proxy              | No        |
+| `sevalla.networking.tcp-proxies.delete`            | Delete TCP proxy              | No        |
+| `sevalla.networking.private-ports.list`            | List private ports            | Yes       |
+| `sevalla.networking.private-ports.create`          | Create private port           | No        |
+| `sevalla.networking.private-ports.delete`          | Delete private port           | No        |
+| `sevalla.applications.internal-connections.list`   | List application connections  | Yes       |
+| `sevalla.networking.create-internal-connection`    | Connect application privately | No        |
+| `sevalla.applications.internal-connections.delete` | Delete application connection | No        |
+| `sevalla.databases.internal-connections.list`      | List database connections     | Yes       |
+| `sevalla.databases.internal-connections.create`    | Connect database privately    | No        |
+| `sevalla.databases.internal-connections.delete`    | Delete database connection    | No        |
 
-#### Load Balancers
+</details>
 
-| Tool                                         | Description                    | Read-only |
-| -------------------------------------------- | ------------------------------ | --------- |
-| `sevalla.load-balancers.list`                | List all load balancers        | Yes       |
-| `sevalla.load-balancers.get`                 | Get load balancer details      | Yes       |
-| `sevalla.load-balancers.create`              | Create a load balancer         | No        |
-| `sevalla.load-balancers.update`              | Update a load balancer (PATCH) | No        |
-| `sevalla.load-balancers.delete`              | Delete a load balancer         | No        |
-| `sevalla.load-balancers.destinations.list`   | List destinations              | Yes       |
-| `sevalla.load-balancers.destinations.add`    | Add a destination              | No        |
-| `sevalla.load-balancers.destinations.remove` | Remove a destination           | No        |
-| `sevalla.load-balancers.destinations.toggle` | Enable/disable a destination   | No        |
+<details>
+<summary><code>logs-metrics</code> (33 tools)</summary>
 
-#### Object Storage
+| Tool                                               | What it does                        | Read-only |
+| -------------------------------------------------- | ----------------------------------- | --------- |
+| `sevalla.applications.logs.runtime`                | Get runtime logs                    | Yes       |
+| `sevalla.applications.logs.access`                 | Get access logs                     | Yes       |
+| `sevalla.static-sites.logs.access`                 | Get static site access logs         | Yes       |
+| `sevalla.applications.metrics.requests-per-minute` | Application: requests per minute    | Yes       |
+| `sevalla.applications.metrics.response-time`       | Application: response time          | Yes       |
+| `sevalla.applications.metrics.response-time-avg`   | Application: average response time  | Yes       |
+| `sevalla.applications.metrics.status-codes`        | Application: status codes over time | Yes       |
+| `sevalla.applications.metrics.top-status-codes`    | Application: top status codes       | Yes       |
+| `sevalla.applications.metrics.top-countries`       | Application: top countries          | Yes       |
+| `sevalla.applications.metrics.slowest-requests`    | Application: slowest requests       | Yes       |
+| `sevalla.applications.metrics.top-pages`           | Application: top pages              | Yes       |
+| `sevalla.static-sites.metrics.requests-per-minute` | Static site: requests per minute    | Yes       |
+| `sevalla.static-sites.metrics.response-time`       | Static site: response time          | Yes       |
+| `sevalla.static-sites.metrics.response-time-avg`   | Static site: average response time  | Yes       |
+| `sevalla.static-sites.metrics.status-codes`        | Static site: status codes over time | Yes       |
+| `sevalla.static-sites.metrics.top-status-codes`    | Static site: top status codes       | Yes       |
+| `sevalla.static-sites.metrics.top-countries`       | Static site: top countries          | Yes       |
+| `sevalla.static-sites.metrics.slowest-requests`    | Static site: slowest requests       | Yes       |
+| `sevalla.static-sites.metrics.top-pages`           | Static site: top pages              | Yes       |
+| `sevalla.processes.metrics.cpu-usage`              | Process: cpu usage                  | Yes       |
+| `sevalla.processes.metrics.cpu-limit`              | Process: cpu limit                  | Yes       |
+| `sevalla.processes.metrics.memory-usage`           | Process: memory usage               | Yes       |
+| `sevalla.processes.metrics.memory-limit`           | Process: memory limit               | Yes       |
+| `sevalla.processes.metrics.instance-count`         | Process: instance count             | Yes       |
+| `sevalla.processes.metrics.exit-codes`             | Process: exit codes                 | Yes       |
+| `sevalla.databases.metrics.cpu-usage`              | Database: cpu usage                 | Yes       |
+| `sevalla.databases.metrics.cpu-limit`              | Database: cpu limit                 | Yes       |
+| `sevalla.databases.metrics.memory-usage`           | Database: memory usage              | Yes       |
+| `sevalla.databases.metrics.memory-limit`           | Database: memory limit              | Yes       |
+| `sevalla.databases.metrics.storage-usage`          | Database: storage usage             | Yes       |
+| `sevalla.databases.metrics.storage-limit`          | Database: storage limit             | Yes       |
+| `sevalla.databases.metrics.used-storage`           | Database: used storage now          | Yes       |
+| `sevalla.databases.metrics.all-storage`            | Database: allocated storage         | Yes       |
 
-| Tool                                    | Description              | Read-only |
-| --------------------------------------- | ------------------------ | --------- |
-| `sevalla.object-storage.list`           | List all storage buckets | Yes       |
-| `sevalla.object-storage.get`            | Get bucket details       | Yes       |
-| `sevalla.object-storage.create`         | Create a storage bucket  | No        |
-| `sevalla.object-storage.update`         | Update a bucket (PATCH)  | No        |
-| `sevalla.object-storage.delete`         | Delete a bucket          | No        |
-| `sevalla.object-storage.cdn.enable`     | Enable public CDN        | No        |
-| `sevalla.object-storage.cdn.disable`    | Disable public CDN       | No        |
-| `sevalla.object-storage.objects.list`   | List bucket objects      | Yes       |
-| `sevalla.object-storage.objects.delete` | Delete objects by key    | No        |
+</details>
 
-#### Webhooks
+<details>
+<summary><code>databases</code> (16 tools)</summary>
 
-| Tool                                     | Description                   | Read-only |
-| ---------------------------------------- | ----------------------------- | --------- |
-| `sevalla.webhooks.list`                  | List all webhooks             | Yes       |
-| `sevalla.webhooks.get`                   | Get webhook details           | Yes       |
-| `sevalla.webhooks.create`                | Create a webhook              | No        |
-| `sevalla.webhooks.update`                | Update a webhook (PATCH)      | No        |
-| `sevalla.webhooks.delete`                | Delete a webhook              | No        |
-| `sevalla.webhooks.toggle`                | Enable/disable a webhook      | No        |
-| `sevalla.webhooks.roll-secret`           | Generate a new signing secret | No        |
-| `sevalla.webhooks.event-deliveries.list` | List event deliveries         | Yes       |
-| `sevalla.webhooks.event-deliveries.get`  | Get delivery details          | Yes       |
+| Tool                                               | What it does            | Read-only |
+| -------------------------------------------------- | ----------------------- | --------- |
+| `sevalla.databases.list`                           | List databases          | Yes       |
+| `sevalla.databases.get`                            | Get database            | Yes       |
+| `sevalla.databases.create`                         | Create database         | No        |
+| `sevalla.databases.update`                         | Update database         | No        |
+| `sevalla.databases.delete`                         | Delete database         | No        |
+| `sevalla.databases.activate`                       | Activate database       | No        |
+| `sevalla.databases.suspend`                        | Suspend database        | No        |
+| `sevalla.databases.restart`                        | Restart database        | No        |
+| `sevalla.databases.reset-password`                 | Reset database password | No        |
+| `sevalla.databases.external-connection.toggle`     | Toggle external access  | No        |
+| `sevalla.databases.tls.enable`                     | Enable database TLS     | No        |
+| `sevalla.databases.tls.ca-replacement.create`      | Start CA replacement    | No        |
+| `sevalla.databases.tls.ca-replacement.switch`      | Switch to new CA        | No        |
+| `sevalla.databases.tls.ca-replacement.switch-back` | Switch back to old CA   | No        |
+| `sevalla.databases.tls.ca-replacement.finish`      | Finish CA replacement   | No        |
+| `sevalla.databases.tls.ca-replacement.cancel`      | Cancel CA replacement   | No        |
 
-#### Projects
+</details>
 
-| Tool                               | Description                     | Read-only |
-| ---------------------------------- | ------------------------------- | --------- |
-| `sevalla.projects.list`            | List all projects               | Yes       |
-| `sevalla.projects.get`             | Get project details             | Yes       |
-| `sevalla.projects.create`          | Create a project                | No        |
-| `sevalla.projects.update`          | Update a project (PATCH)        | No        |
-| `sevalla.projects.delete`          | Delete a project                | No        |
-| `sevalla.projects.services.add`    | Add a service to a project      | No        |
-| `sevalla.projects.services.remove` | Remove a service from a project | No        |
+<details>
+<summary><code>database-backups</code> (13 tools)</summary>
 
-#### Docker Registries
+| Tool                                              | What it does            | Read-only |
+| ------------------------------------------------- | ----------------------- | --------- |
+| `sevalla.databases.backups.list`                  | List database backups   | Yes       |
+| `sevalla.databases.backups.create`                | Create database backup  | No        |
+| `sevalla.databases.backups.delete`                | Delete database backup  | No        |
+| `sevalla.databases.backups.restore`               | Restore database backup | No        |
+| `sevalla.databases.backup-targets.list`           | List backup targets     | Yes       |
+| `sevalla.databases.backup-targets.create`         | Add backup target       | No        |
+| `sevalla.databases.backup-targets.update`         | Update backup target    | No        |
+| `sevalla.databases.backup-targets.delete`         | Remove backup target    | No        |
+| `sevalla.databases.external-backups.list`         | List external backups   | Yes       |
+| `sevalla.databases.external-backups.create`       | Create external backup  | No        |
+| `sevalla.databases.external-backups.delete`       | Delete external backup  | No        |
+| `sevalla.databases.external-backups.restore`      | Restore external backup | No        |
+| `sevalla.databases.external-backups.download-url` | Get backup download URL | Yes       |
 
-| Tool                               | Description                   | Read-only |
-| ---------------------------------- | ----------------------------- | --------- |
-| `sevalla.docker-registries.list`   | List all registry credentials | Yes       |
-| `sevalla.docker-registries.get`    | Get credential details        | Yes       |
-| `sevalla.docker-registries.create` | Create a registry credential  | No        |
-| `sevalla.docker-registries.update` | Update a credential (PATCH)   | No        |
-| `sevalla.docker-registries.delete` | Delete a credential           | No        |
+</details>
 
-#### Global Environment Variables
+<details>
+<summary><code>static-sites</code> (17 tools)</summary>
 
-| Tool                             | Description                     | Read-only |
-| -------------------------------- | ------------------------------- | --------- |
-| `sevalla.global-env-vars.list`   | List all global env vars        | Yes       |
-| `sevalla.global-env-vars.create` | Create a global env var         | No        |
-| `sevalla.global-env-vars.update` | Update a global env var (PATCH) | No        |
-| `sevalla.global-env-vars.delete` | Delete a global env var         | No        |
+| Tool                                             | What it does                 | Read-only |
+| ------------------------------------------------ | ---------------------------- | --------- |
+| `sevalla.static-sites.list`                      | List static sites            | Yes       |
+| `sevalla.static-sites.get`                       | Get static site              | Yes       |
+| `sevalla.static-sites.create`                    | Create static site           | No        |
+| `sevalla.static-sites.update`                    | Update static site           | No        |
+| `sevalla.static-sites.delete`                    | Delete static site           | No        |
+| `sevalla.static-sites.deploy`                    | Deploy static site           | No        |
+| `sevalla.static-sites.deployments.list`          | List static site deployments | Yes       |
+| `sevalla.static-sites.get-deployment`            | Get static site deployment   | Yes       |
+| `sevalla.static-sites.deployments.cancel`        | Cancel static deployment     | No        |
+| `sevalla.static-sites.deployments.logs`          | Get static build logs        | Yes       |
+| `sevalla.static-sites.deployments.build-metrics` | Get static build metrics     | Yes       |
+| `sevalla.static-sites.purge-cache`               | Purge static site cache      | No        |
+| `sevalla.static-sites.toggle-pretty-url`         | Toggle pretty URLs           | No        |
+| `sevalla.static-sites.repository.get`            | Get static site repository   | Yes       |
+| `sevalla.static-sites.repository.tree`           | List static site files       | Yes       |
+| `sevalla.static-sites.repository.read-file`      | Read static site file        | Yes       |
+| `sevalla.static-sites.repository.search`         | Search static site code      | Yes       |
 
-#### API Keys
+</details>
 
-| Tool                      | Description               | Read-only |
-| ------------------------- | ------------------------- | --------- |
-| `sevalla.api-keys.list`   | List all API keys         | Yes       |
-| `sevalla.api-keys.get`    | Get API key details       | Yes       |
-| `sevalla.api-keys.create` | Create a new API key      | No        |
-| `sevalla.api-keys.update` | Update an API key (PATCH) | No        |
-| `sevalla.api-keys.delete` | Delete an API key         | No        |
-| `sevalla.api-keys.rotate` | Rotate an API key token   | No        |
-| `sevalla.api-keys.toggle` | Enable/disable an API key | No        |
+<details>
+<summary><code>pipelines</code> (14 tools)</summary>
 
-#### Resources (Reference Data)
+| Tool                                          | What it does                  | Read-only |
+| --------------------------------------------- | ----------------------------- | --------- |
+| `sevalla.pipelines.list`                      | List pipelines                | Yes       |
+| `sevalla.pipelines.get`                       | Get pipeline                  | Yes       |
+| `sevalla.pipelines.create`                    | Create pipeline               | No        |
+| `sevalla.pipelines.update`                    | Update pipeline               | No        |
+| `sevalla.pipelines.delete`                    | Delete pipeline               | No        |
+| `sevalla.pipelines.promote`                   | Promote application           | No        |
+| `sevalla.pipelines.stages.create`             | Add pipeline stage            | No        |
+| `sevalla.pipelines.stages.delete`             | Delete pipeline stage         | No        |
+| `sevalla.pipelines.stages.add-application`    | Add application to stage      | No        |
+| `sevalla.pipelines.stages.remove-application` | Remove application from stage | No        |
+| `sevalla.pipelines.enable-preview`            | Enable preview apps           | No        |
+| `sevalla.pipelines.disable-preview`           | Disable preview apps          | No        |
+| `sevalla.pipelines.preview.update`            | Update preview settings       | No        |
+| `sevalla.pipelines.preview.create-app`        | Create preview app            | No        |
 
-| Tool                                        | Description                       | Read-only |
-| ------------------------------------------- | --------------------------------- | --------- |
-| `sevalla.resources.clusters`                | List available clusters/locations | Yes       |
-| `sevalla.resources.database-resource-types` | List database machine sizes       | Yes       |
-| `sevalla.resources.process-resource-types`  | List process machine sizes        | Yes       |
+</details>
 
-#### Company
+<details>
+<summary><code>load-balancers</code> (21 tools)</summary>
 
-| Tool                    | Description                  | Read-only |
-| ----------------------- | ---------------------------- | --------- |
-| `sevalla.company.users` | List all users for a company | Yes       |
+| Tool                                            | What it does                  | Read-only |
+| ----------------------------------------------- | ----------------------------- | --------- |
+| `sevalla.load-balancers.list`                   | List load balancers           | Yes       |
+| `sevalla.load-balancers.get`                    | Get load balancer             | Yes       |
+| `sevalla.load-balancers.create`                 | Create load balancer          | No        |
+| `sevalla.load-balancers.update`                 | Update load balancer          | No        |
+| `sevalla.load-balancers.delete`                 | Delete load balancer          | No        |
+| `sevalla.load-balancers.health`                 | Get destination health        | Yes       |
+| `sevalla.load-balancers.health-events`          | List health events            | Yes       |
+| `sevalla.load-balancers.destinations.list`      | List destinations             | Yes       |
+| `sevalla.load-balancers.destinations.get`       | Get destination               | Yes       |
+| `sevalla.load-balancers.destinations.add`       | Add destination               | No        |
+| `sevalla.load-balancers.destinations.update`    | Update destination            | No        |
+| `sevalla.load-balancers.destinations.remove`    | Remove destination            | No        |
+| `sevalla.load-balancers.destinations.toggle`    | Toggle destination            | No        |
+| `sevalla.load-balancers.domains.list`           | List load balancer domains    | Yes       |
+| `sevalla.load-balancers.domains.get`            | Get load balancer domain      | Yes       |
+| `sevalla.load-balancers.domains.add`            | Add load balancer domain      | No        |
+| `sevalla.load-balancers.domains.update`         | Rename balancer system domain | No        |
+| `sevalla.load-balancers.domains.delete`         | Delete load balancer domain   | No        |
+| `sevalla.load-balancers.domains.refresh-status` | Check balancer domain status  | No        |
+| `sevalla.load-balancers.domains.set-primary`    | Set primary balancer domain   | No        |
+| `sevalla.load-balancers.domains.toggle`         | Toggle balancer system domain | No        |
 
-### Resources
+</details>
 
-| Resource           | URI                            | Description                                      |
-| ------------------ | ------------------------------ | ------------------------------------------------ |
-| Applications       | `sevalla://applications`       | List all applications for the configured company |
-| Application Detail | `sevalla://applications/{id}`  | Get details of a specific application            |
-| Databases          | `sevalla://databases`          | List all databases for the configured company    |
-| Database Detail    | `sevalla://databases/{id}`     | Get details of a specific database               |
-| Static Sites       | `sevalla://static-sites`       | List all static sites for the configured company |
-| Static Site Detail | `sevalla://static-sites/{id}`  | Get details of a specific static site            |
-| Pipelines          | `sevalla://pipelines`          | List all deployment pipelines with stages        |
-| Company Users      | `sevalla://company/{id}/users` | List users for a specific company                |
+<details>
+<summary><code>object-storage</code> (15 tools)</summary>
 
-### Prompts
+| Tool                                          | What it does              | Read-only |
+| --------------------------------------------- | ------------------------- | --------- |
+| `sevalla.object-storage.list`                 | List buckets              | Yes       |
+| `sevalla.object-storage.get`                  | Get bucket                | Yes       |
+| `sevalla.object-storage.create`               | Create bucket             | No        |
+| `sevalla.object-storage.update`               | Update bucket             | No        |
+| `sevalla.object-storage.delete`               | Delete bucket             | No        |
+| `sevalla.object-storage.cdn.enable`           | Enable bucket CDN domain  | No        |
+| `sevalla.object-storage.cdn.disable`          | Disable bucket CDN domain | No        |
+| `sevalla.object-storage.cdn.purge-cache`      | Purge bucket CDN cache    | No        |
+| `sevalla.object-storage.cors-policies.list`   | List CORS policies        | Yes       |
+| `sevalla.object-storage.cors-policies.create` | Create CORS policy        | No        |
+| `sevalla.object-storage.cors-policies.update` | Update CORS policy        | No        |
+| `sevalla.object-storage.cors-policies.delete` | Delete CORS policy        | No        |
+| `sevalla.object-storage.objects.list`         | List objects              | Yes       |
+| `sevalla.object-storage.objects.delete`       | Delete objects            | No        |
+| `sevalla.object-storage.rotate-credentials`   | Rotate bucket credentials | No        |
 
-| Prompt               | Description                                      |
-| -------------------- | ------------------------------------------------ |
-| `deploy-application` | Guided workflow for deploying an application     |
-| `create-database`    | Guided workflow for creating a new database      |
-| `setup-api-key`      | Instructions for configuring the Sevalla API key |
+</details>
+
+<details>
+<summary><code>projects</code> (7 tools)</summary>
+
+| Tool                               | What it does                | Read-only |
+| ---------------------------------- | --------------------------- | --------- |
+| `sevalla.projects.list`            | List projects               | Yes       |
+| `sevalla.projects.get`             | Get project                 | Yes       |
+| `sevalla.projects.create`          | Create project              | No        |
+| `sevalla.projects.update`          | Rename project              | No        |
+| `sevalla.projects.delete`          | Delete project              | No        |
+| `sevalla.projects.services.add`    | Add service to project      | No        |
+| `sevalla.projects.services.remove` | Remove service from project | No        |
+
+</details>
+
+<details>
+<summary><code>docker-registries</code> (5 tools)</summary>
+
+| Tool                               | What it does               | Read-only |
+| ---------------------------------- | -------------------------- | --------- |
+| `sevalla.docker-registries.list`   | List registry credentials  | Yes       |
+| `sevalla.docker-registries.get`    | Get registry credential    | Yes       |
+| `sevalla.docker-registries.create` | Create registry credential | No        |
+| `sevalla.docker-registries.update` | Update registry credential | No        |
+| `sevalla.docker-registries.delete` | Delete registry credential | No        |
+
+</details>
+
+<details>
+<summary><code>webhooks</code> (9 tools)</summary>
+
+| Tool                                     | What it does            | Read-only |
+| ---------------------------------------- | ----------------------- | --------- |
+| `sevalla.webhooks.list`                  | List webhooks           | Yes       |
+| `sevalla.webhooks.get`                   | Get webhook             | Yes       |
+| `sevalla.webhooks.create`                | Create webhook          | No        |
+| `sevalla.webhooks.update`                | Update webhook          | No        |
+| `sevalla.webhooks.delete`                | Delete webhook          | No        |
+| `sevalla.webhooks.toggle`                | Toggle webhook          | No        |
+| `sevalla.webhooks.roll-secret`           | Roll webhook secret     | No        |
+| `sevalla.webhooks.event-deliveries.list` | List webhook deliveries | Yes       |
+| `sevalla.webhooks.event-deliveries.get`  | Get webhook delivery    | Yes       |
+
+</details>
+
+<details>
+<summary><code>api-keys</code> (10 tools)</summary>
+
+| Tool                           | What it does             | Read-only |
+| ------------------------------ | ------------------------ | --------- |
+| `sevalla.api-keys.list`        | List API keys            | Yes       |
+| `sevalla.api-keys.get`         | Get API key              | Yes       |
+| `sevalla.api-keys.me`          | Get current API key      | Yes       |
+| `sevalla.api-keys.create`      | Create API key           | No        |
+| `sevalla.api-keys.update`      | Update API key           | No        |
+| `sevalla.api-keys.delete`      | Delete API key           | No        |
+| `sevalla.api-keys.toggle`      | Toggle API key           | No        |
+| `sevalla.api-keys.rotate`      | Rotate API key           | No        |
+| `sevalla.api-keys.permissions` | List API key permissions | Yes       |
+| `sevalla.api-keys.roles`       | List API key roles       | Yes       |
+
+</details>
+
+<details>
+<summary><code>usage</code> (8 tools)</summary>
+
+| Tool                          | What it does         | Read-only |
+| ----------------------------- | -------------------- | --------- |
+| `sevalla.usage.periods`       | List billing periods | Yes       |
+| `sevalla.usage.summary`       | Get usage summary    | Yes       |
+| `sevalla.usage.range`         | Get usage for dates  | Yes       |
+| `sevalla.usage-alerts.list`   | List usage alerts    | Yes       |
+| `sevalla.usage-alerts.get`    | Get usage alert      | Yes       |
+| `sevalla.usage-alerts.create` | Create usage alert   | No        |
+| `sevalla.usage-alerts.update` | Update usage alert   | No        |
+| `sevalla.usage-alerts.delete` | Delete usage alert   | No        |
+
+</details>
+
+<details>
+<summary><code>resources</code> (5 tools)</summary>
+
+| Tool                                        | What it does           | Read-only |
+| ------------------------------------------- | ---------------------- | --------- |
+| `sevalla.resources.clusters`                | List clusters          | Yes       |
+| `sevalla.resources.database-resource-types` | List database sizes    | Yes       |
+| `sevalla.resources.database-versions`       | List database versions | Yes       |
+| `sevalla.resources.disk-resource-types`     | List disk sizes        | Yes       |
+| `sevalla.resources.process-resource-types`  | List process sizes     | Yes       |
+
+</details>
+
+## Resources
+
+All are read-only JSON. Lists return the first page. Item URIs complete IDs by name.
+
+| URI                                                         | Group            |
+| ----------------------------------------------------------- | ---------------- |
+| `sevalla://applications`, `sevalla://applications/{id}`     | `applications`   |
+| `sevalla://databases`, `sevalla://databases/{id}`           | `databases`      |
+| `sevalla://static-sites`, `sevalla://static-sites/{id}`     | `static-sites`   |
+| `sevalla://pipelines`, `sevalla://pipelines/{id}`           | `pipelines`      |
+| `sevalla://projects`, `sevalla://projects/{id}`             | `projects`       |
+| `sevalla://load-balancers`, `sevalla://load-balancers/{id}` | `load-balancers` |
+| `sevalla://object-storage`                                  | `object-storage` |
+| `sevalla://users`                                           | `account`        |
+
+## Prompts
+
+A prompt is offered only when all the tools it uses are loaded.
+
+| Prompt               | What it does                                                  |
+| -------------------- | ------------------------------------------------------------- |
+| `deploy-application` | Deploy and follow the deployment to the end                   |
+| `debug-application`  | Find why an application fails or is slow, without changing it |
+| `create-database`    | Create a database and connect it to an application            |
+| `restore-database`   | Restore a backup with a safety check first                    |
+| `setup-api-key`      | Configure and check the API key                               |
 
 ## Development
 

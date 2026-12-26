@@ -3,3 +3,4 @@ node_modules/
 coverage/
 pnpm-lock.yaml
 sbom.cyclonedx.json
+src/api-coverage.ts

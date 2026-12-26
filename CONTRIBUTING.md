@@ -73,11 +73,13 @@ pnpm format
 ## Project Structure
 
 - **`src/`**: Source code
-  - **`sevalla/`**: Sevalla API client and types
+  - **`sevalla/`**: Sevalla API client
   - **`tools/`**: MCP tools (functions callable by LLMs)
   - **`resources/`**: MCP resources (data accessible to LLMs)
   - **`prompts/`**: MCP prompts (templates for LLMs)
 - **`dist/`**: Compiled output
+
+Each tool is one declaration in a file under `src/tools/`, named after its tool group. When the Sevalla API changes, update the declaration and the matching row in `src/api-coverage.ts`, which the contract test checks against.
 
 ## Coding Standards
 
@@ -107,7 +109,7 @@ These templates help ensure you provide all the necessary information for us to 
 
 ## API Reference
 
-For information about the Sevalla API, refer to the official documentation: <https://api-docs.sevalla.com/v2/>
+For information about the Sevalla API, refer to the official documentation: <https://api.sevalla.com/v3/openapi.json>
 
 ## License
 

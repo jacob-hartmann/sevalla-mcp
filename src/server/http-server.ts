@@ -1,71 +1,54 @@
 /**
- * HTTP Server for MCP
+ * Stateless Streamable HTTP transport behind Express, with host and origin
+ * checks, security headers, rate limiting and no-store caching.
  *
- * Creates an Express-based HTTP server with:
- * - MCP endpoint with StreamableHTTP transport
- * - Security hardening (helmet, rate limiting, CORS, cache control)
- * - Session management via LRU cache
- * - No OAuth (API key auth is between server and Sevalla, not client and MCP server)
+ * The endpoint itself has no authentication: every caller acts with the
+ * server's API key, so keep it on loopback or behind your own authentication.
  */
-
-import { randomUUID } from "node:crypto";
+import type { Server } from "node:http";
+import {
+  hostHeaderValidation,
+  toNodeHandler,
+} from "@modelcontextprotocol/node";
+import {
+  createMcpHandler,
+  localhostAllowedOrigins,
+  type McpServer,
+  validateOriginHeader,
+} from "@modelcontextprotocol/server";
 import express from "express";
+import { rateLimit } from "express-rate-limit";
 import helmet from "helmet";
-import rateLimit from "express-rate-limit";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-
 import type { HttpServerConfig } from "./config.js";
 import { isCorsAllowedPath } from "./cors.js";
-import {
-  SESSION_ID_DISPLAY_LENGTH,
-  JSONRPC_ERROR_INVALID_REQUEST,
-  JSONRPC_ERROR_INTERNAL,
-} from "../constants.js";
-import { LRUCache } from "../utils/lru-cache.js";
 
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
-/** Session idle timeout in milliseconds (30 minutes) */
-const SESSION_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
-
-/** Session cleanup interval in milliseconds (5 minutes) */
-const CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
-
-/** Rate limit: max requests per window */
 const RATE_LIMIT_MAX = 100;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 
-/** Rate limit window in milliseconds (1 minute) */
-const RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const jsonRpcError = (message: string, code: number): object => ({
+  jsonrpc: "2.0",
+  error: { code, message },
+  id: null,
+});
 
-/** Maximum number of concurrent sessions */
-const MAX_SESSIONS = 1000;
-
-// ---------------------------------------------------------------------------
-// HTTP Server
-// ---------------------------------------------------------------------------
-
-/** Track session last activity for idle timeout */
-interface SessionInfo {
-  transport: StreamableHTTPServerTransport;
-  lastActivity: number;
+export interface RunningHttpServer {
+  server: Server;
+  close: () => Promise<void>;
 }
 
-/**
- * Start the HTTP server with MCP endpoints.
- */
 export async function startHttpServer(
-  getServer: () => McpServer,
-  config: HttpServerConfig
-): Promise<void> {
-  const { host, port } = config;
-
+  factory: () => McpServer,
+  { host, port }: HttpServerConfig
+): Promise<RunningHttpServer> {
   const app = express();
+  const handler = createMcpHandler(factory, {
+    onerror: (error) => {
+      console.error(`[sevalla-mcp] ${error.message}`);
+    },
+  });
+  const mcp = toNodeHandler(handler);
 
-  // Security headers via helmet
   app.use(
     helmet({
       contentSecurityPolicy: {
@@ -80,54 +63,60 @@ export async function startHttpServer(
     })
   );
 
-  // Rate limiting
-  const limiter = rateLimit({
-    windowMs: RATE_LIMIT_WINDOW_MS,
-    limit: RATE_LIMIT_MAX,
-    standardHeaders: true,
-    legacyHeaders: false,
-    message: { error: "Too many requests, please try again later" },
-  });
+  if (!LOOPBACK_HOSTS.has(host)) {
+    console.error(
+      `[sevalla-mcp] WARNING: bound to ${host} without client authentication. Anyone who can reach it can use your Sevalla API key.`
+    );
+  }
 
-  app.use("/mcp", limiter);
+  // DNS rebinding protection for loopback binds.
+  if (LOOPBACK_HOSTS.has(host)) {
+    const validHost = hostHeaderValidation(["localhost", "127.0.0.1", "[::1]"]);
+    app.use((req, res, next) => {
+      if (validHost(req, res)) next();
+    });
+  }
 
-  // CORS middleware
+  app.use(
+    "/mcp",
+    rateLimit({
+      windowMs: RATE_LIMIT_WINDOW_MS,
+      limit: RATE_LIMIT_MAX,
+      standardHeaders: true,
+      legacyHeaders: false,
+      message: { error: "Too many requests, please try again later" },
+    })
+  );
+
   app.use((req, res, next) => {
-    const origin = req.headers.origin;
+    const { origin } = req.headers;
     if (!origin) {
       next();
       return;
     }
-
-    const isAllowed = isCorsAllowedPath(req.path);
-
-    if (isAllowed) {
-      res.setHeader("Access-Control-Allow-Origin", origin);
-      res.setHeader(
-        "Access-Control-Allow-Methods",
-        "GET, POST, DELETE, OPTIONS"
-      );
-      res.setHeader(
-        "Access-Control-Allow-Headers",
-        "Content-Type, mcp-session-id"
-      );
-      res.setHeader("Access-Control-Max-Age", "86400");
-
-      if (req.method === "OPTIONS") {
-        res.status(204).end();
-        return;
-      }
-
-      next();
+    if (
+      !isCorsAllowedPath(req.path) ||
+      !validateOriginHeader(origin, localhostAllowedOrigins()).ok
+    ) {
+      res.status(403).json({ error: "Cross-origin requests not allowed" });
       return;
     }
-
-    res.status(403).json({ error: "Cross-origin requests not allowed" });
-    return;
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type, Accept, Mcp-Protocol-Version, Mcp-Method, Mcp-Name"
+    );
+    res.setHeader("Access-Control-Max-Age", "86400");
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
   });
 
-  // Cache-Control
-  const noCacheMiddleware: express.RequestHandler = (_req, res, next) => {
+  app.use("/mcp", (_req, res, next) => {
     res.setHeader(
       "Cache-Control",
       "no-store, no-cache, must-revalidate, private"
@@ -135,296 +124,58 @@ export async function startHttpServer(
     res.setHeader("Pragma", "no-cache");
     res.setHeader("Expires", "0");
     next();
-  };
-
-  app.use("/mcp", noCacheMiddleware);
-
-  // Parse JSON bodies
-  app.use(express.json());
-
-  // Session management
-  const sessions = new LRUCache<SessionInfo>({
-    maxSize: MAX_SESSIONS,
-    /* v8 ignore start */
-    onEvict: (sessionId, session) => {
-      console.error(
-        `[sevalla-mcp] Evicting session ${sessionId.slice(0, SESSION_ID_DISPLAY_LENGTH)} (max sessions reached)`
-      );
-      try {
-        session.transport.close().catch((err: unknown) => {
-          console.error(
-            `[sevalla-mcp] Error closing evicted session:`,
-            err instanceof Error ? err.message : err
-          );
-        });
-      } catch {
-        // Ignore close errors on eviction
-      }
-    },
-    /* v8 ignore stop */
   });
 
-  // Helper to update session activity
-  const touchSession = (sessionId: string): void => {
-    const session = sessions.get(sessionId);
-    /* v8 ignore start */
-    if (!session) return;
-    /* v8 ignore stop */
-    session.lastActivity = Date.now();
-    sessions.set(sessionId, session);
-  };
+  app.use(express.json({ limit: "1mb" }));
 
-  // Helper to clean up a session
-  const cleanupSession = (sessionId: string): void => {
-    const session = sessions.get(sessionId);
-    /* v8 ignore start */
-    if (!session) return;
-    /* v8 ignore stop */
-    try {
-      session.transport.close().catch((err: unknown) => {
-        console.error(
-          `[sevalla-mcp] Error closing session ${sessionId.slice(0, SESSION_ID_DISPLAY_LENGTH)}:`,
-          /* v8 ignore next */
-          err instanceof Error ? err.message : err
-        );
-      });
-    } catch (err) {
-      console.error(
-        `[sevalla-mcp] Error closing session ${sessionId.slice(0, SESSION_ID_DISPLAY_LENGTH)}:`,
-        /* v8 ignore next */
-        err instanceof Error ? err.message : err
-      );
-    }
-    sessions.delete(sessionId);
-  };
+  app.all("/mcp", async (req, res) => {
+    await mcp(req, res, req.body as unknown);
+  });
 
-  // MCP POST handler
-  const mcpPostHandler: express.RequestHandler = async (req, res) => {
-    const sessionId = req.headers["mcp-session-id"] as string | undefined;
-
-    try {
-      let transport: StreamableHTTPServerTransport;
-
-      const existingSession = sessionId ? sessions.get(sessionId) : undefined;
-      if (sessionId && existingSession) {
-        transport = existingSession.transport;
-        touchSession(sessionId);
-      } else if (!sessionId && isInitializeRequest(req.body)) {
-        transport = new StreamableHTTPServerTransport({
-          /* v8 ignore start */
-          sessionIdGenerator: () => randomUUID(),
-          /* v8 ignore stop */
-          onsessioninitialized: (sid) => {
-            sessions.set(sid, {
-              transport,
-              lastActivity: Date.now(),
-            });
-          },
-        });
-
-        transport.onclose = () => {
-          const sid = transport.sessionId;
-          /* v8 ignore start */
-          if (sid && sessions.has(sid)) {
-            sessions.delete(sid);
-          }
-          /* v8 ignore stop */
-        };
-
-        const server = getServer();
-        await server.connect(transport);
-        await transport.handleRequest(req, res, req.body);
-        return;
-      } else if (sessionId && !existingSession) {
-        res.status(404).json({
-          jsonrpc: "2.0",
-          error: {
-            code: JSONRPC_ERROR_INVALID_REQUEST,
-            message: "Session not found",
-          },
-          id: null,
-        });
-        return;
-      } else {
-        res.status(400).json({
-          jsonrpc: "2.0",
-          error: {
-            code: JSONRPC_ERROR_INVALID_REQUEST,
-            message: "Bad Request: No valid session ID provided",
-          },
-          id: null,
-        });
-        return;
-      }
-
-      await transport.handleRequest(req, res, req.body);
-    } catch (error) {
-      console.error("[sevalla-mcp] Error handling MCP request:", error);
-      if (!res.headersSent) {
-        res.status(500).json({
-          jsonrpc: "2.0",
-          error: {
-            code: JSONRPC_ERROR_INTERNAL,
-            message: "Internal server error",
-          },
-          id: null,
-        });
-      }
-    }
-  };
-
-  // MCP GET handler (SSE streams)
-  const mcpGetHandler: express.RequestHandler = async (req, res) => {
-    const sessionId = req.headers["mcp-session-id"] as string | undefined;
-
-    const session = sessionId ? sessions.get(sessionId) : undefined;
-    if (!sessionId || !session) {
-      res.status(sessionId ? 404 : 400).json({
-        jsonrpc: "2.0",
-        error: {
-          code: JSONRPC_ERROR_INVALID_REQUEST,
-          message: sessionId ? "Session not found" : "Missing session ID",
-        },
-        id: null,
-      });
-      return;
-    }
-
-    touchSession(sessionId);
-    await session.transport.handleRequest(req, res);
-  };
-
-  // MCP DELETE handler (session termination)
-  const mcpDeleteHandler: express.RequestHandler = async (req, res) => {
-    const sessionId = req.headers["mcp-session-id"] as string | undefined;
-    const session = sessionId ? sessions.get(sessionId) : undefined;
-
-    if (!sessionId || !session) {
-      res.status(sessionId ? 404 : 400).json({
-        jsonrpc: "2.0",
-        error: {
-          code: JSONRPC_ERROR_INVALID_REQUEST,
-          message: sessionId ? "Session not found" : "Missing session ID",
-        },
-        id: null,
-      });
-      return;
-    }
-
-    try {
-      await session.transport.handleRequest(req, res);
-    } catch (error) {
-      console.error("[sevalla-mcp] Error handling session termination:", error);
-      if (!res.headersSent) {
-        res.status(500).json({
-          jsonrpc: "2.0",
-          error: {
-            code: JSONRPC_ERROR_INTERNAL,
-            message: "Error processing session termination",
-          },
-          id: null,
-        });
-      }
-    }
-  };
-
-  // Register routes (no auth middleware needed)
-  app.post("/mcp", mcpPostHandler);
-  app.get("/mcp", mcpGetHandler);
-  app.delete("/mcp", mcpDeleteHandler);
-
-  // Global error handler
   app.use(
     (
-      err: Error,
+      error: Error & { status?: number },
       _req: express.Request,
       res: express.Response,
-      _next: express.NextFunction
+      next: express.NextFunction
     ) => {
-      console.error("[sevalla-mcp] Unhandled error:", err);
-
-      if (!res.headersSent) {
-        res.status(500).json({
-          jsonrpc: "2.0",
-          error: {
-            code: JSONRPC_ERROR_INTERNAL,
-            message: "Internal server error",
-          },
-          id: null,
-        });
+      console.error(`[sevalla-mcp] ${error.message}`);
+      if (res.headersSent) {
+        next(error);
+        return;
       }
+      // body-parser marks bad or oversized bodies with a 4xx status.
+      const status = error.status ?? 500;
+      res
+        .status(status)
+        .json(
+          status === 400
+            ? jsonRpcError("Parse error", -32_700)
+            : status < 500
+              ? jsonRpcError("Invalid request", -32_600)
+              : jsonRpcError("Internal server error", -32_603)
+        );
     }
   );
 
-  // Start session cleanup interval
-  const cleanupInterval = setInterval(() => {
-    const now = Date.now();
-    for (const [sessionId, session] of sessions.entries()) {
-      if (now - session.lastActivity > SESSION_IDLE_TIMEOUT_MS) {
-        console.error(
-          `[sevalla-mcp] Closing idle session ${sessionId.slice(0, SESSION_ID_DISPLAY_LENGTH)}...`
-        );
-        cleanupSession(sessionId);
-      }
-    }
-  }, CLEANUP_INTERVAL_MS);
-
-  cleanupInterval.unref();
-
-  // Start listening
-  await new Promise<void>((resolve, reject) => {
-    const server = app.listen(port, host, () => {
-      console.error(`[sevalla-mcp] HTTP server listening on ${host}:${port}`);
-      console.error(`[sevalla-mcp] MCP endpoint: http://${host}:${port}/mcp`);
-      resolve();
+  const server = await new Promise<Server>((resolve, reject) => {
+    const listening = app.listen(port, host, (error) => {
+      if (error) reject(error);
+      else resolve(listening);
     });
-
-    server.on("error", reject);
-
-    // Graceful shutdown handler
-    const shutdown = (signal: string): void => {
-      console.error(
-        `[sevalla-mcp] Received ${signal}, shutting down gracefully...`
-      );
-
-      server.close(() => {
-        console.error("[sevalla-mcp] HTTP server closed");
-      });
-
-      clearInterval(cleanupInterval);
-
-      console.error(
-        `[sevalla-mcp] Closing ${sessions.size} active session(s)...`
-      );
-      for (const [sessionId, session] of sessions.entries()) {
-        try {
-          /* v8 ignore start */
-          session.transport.close().catch((err: unknown) => {
-            console.error(
-              `[sevalla-mcp] Error closing session ${sessionId.slice(0, SESSION_ID_DISPLAY_LENGTH)}:`,
-              err instanceof Error ? err.message : err
-            );
-          });
-          /* v8 ignore stop */
-        } catch {
-          // Ignore close errors during shutdown
-        }
-      }
-      sessions.clear();
-
-      setTimeout(() => {
-        console.error("[sevalla-mcp] Shutdown complete");
-        process.exit(0);
-      }, 5000);
-    };
-
-    process.on("SIGINT", () => {
-      shutdown("SIGINT");
-    });
-    /* v8 ignore start */
-    process.on("SIGTERM", () => {
-      shutdown("SIGTERM");
-    });
-    /* v8 ignore stop */
   });
+  console.error(`[sevalla-mcp] MCP endpoint: http://${host}:${port}/mcp`);
+
+  return {
+    server,
+    close: async () => {
+      await handler.close();
+      await new Promise<void>((resolve) => {
+        server.close(() => {
+          resolve();
+        });
+        server.closeAllConnections();
+      });
+    },
+  };
 }
