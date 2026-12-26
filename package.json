@@ -68,7 +68,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@modelcontextprotocol/inspector": "2.13.0",
+    "@modelcontextprotocol/inspector": "2.20.0",
     "@types/express": "^5.0.6",
     "@types/node": "26.6.12",
     "@types/supertest": "^7.2.1",
@@ -80,8 +80,8 @@
     "supertest": "^7.3.2",
     "tsup": "9.0.0",
     "tsx": "4.23.16",
-    "typescript": "6.0.3",
-    "typescript-eslint": "8.76.0",
+    "typescript": "7.1.2",
+    "typescript-eslint": "8.77.0",
     "vitest": "5.1.2"
   }
 }
